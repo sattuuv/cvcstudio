@@ -26,7 +26,7 @@ import asyncio
 import tempfile
 from . import clipstudio
 from . import admin as admins
-from . import campaigns, discover, rising
+from . import campaigns, clipvault, discover, rising
 from . import account, load, shortcut, updates
 from . import (accounts, ai, alerts, auth, brain, config, creators, ctx, db, jobs, live, media, posting,
                profiles, render, safe, templates, transcribe, usage)
@@ -1804,15 +1804,6 @@ def discover_live(lang: str = "en", kind: str = "gaming"):
         raise HTTPException(503, "Couldn't reach Twitch just now. Try again in a minute.")
 
 
-@app.get("/api/discover/gta")
-def discover_gta():
-    _throttle("disc:" + ctx.uid(), 40, 60)
-    try:
-        return {"streams": discover.game_live()}
-    except Exception:  # noqa: BLE001
-        raise HTTPException(503, "Couldn't reach Twitch just now. Try again in a minute.")
-
-
 @app.get("/api/discover/famous")
 def discover_famous():
     _throttle("disc:" + ctx.uid(), 40, 60)
@@ -1843,6 +1834,13 @@ def rising_now():
         return rising.mine(done)
     except Exception:  # noqa: BLE001
         raise HTTPException(503, "Couldn't reach YouTube just now. Try again in a minute.")
+
+
+@app.get("/api/clipvault/campaigns")
+def clipvault_campaign_list():
+    """Live ClipVault campaigns from clipvaultclippings.com (kept five minutes)."""
+    _throttle("cvcamp:" + ctx.uid(), 30, 60)
+    return clipvault.campaigns()
 
 
 @app.get("/api/campaigns")

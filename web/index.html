@@ -830,23 +830,6 @@ input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;bac
 .upd-tag.instagram{background:linear-gradient(45deg,#C8102E,#DD2A7B,#8134AF)}
 .upd-tag.tiktok{background:#000}
 .upd-tag.live i{width:6px;height:6px;border-radius:50%;background:#fff;animation:pulse 1.6s ease-in-out infinite}
-.gta-dlg{width:640px;max-width:100%;padding:0;gap:0}
-.gta-top{display:flex;justify-content:space-between;gap:12px;padding:22px 24px 14px;border-bottom:1px solid var(--line)}
-.gta-top h2{margin:10px 0 4px;font-size:21px}
-.gta-top p{margin:0;font-size:13.5px;color:var(--dim);line-height:1.5}
-.gta-top .upd-tag{height:22px;padding:0 8px;border-radius:999px;color:#fff;font-size:11px;font-weight:700;letter-spacing:.04em;display:inline-flex;align-items:center}
-.gta-list{padding:8px 16px 16px;max-height:min(60vh,520px);overflow:auto;display:flex;flex-direction:column;gap:6px}
-.gta-row{display:flex;align-items:center;gap:12px;padding:8px;border:1px solid var(--line);border-radius:12px}
-.gta-th{position:relative;flex:none;width:112px;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:var(--brand-ink)}
-.gta-th img{width:100%;height:100%;object-fit:cover;display:block}
-.gta-th i{position:absolute;left:4px;top:4px;font-style:normal;font-size:9.5px;font-weight:800;color:#fff;background:var(--live);padding:1px 5px;border-radius:3px}
-.gta-who{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
-.gta-who b{font-size:14px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gta-who span{font-size:12px;color:var(--live);font-weight:700}
-.gta-who em{font-style:normal;font-size:12px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gta-row .btn{flex:none}
-.gta-sk .dz-sk{height:64px;margin-bottom:6px}
-@media (max-width:640px){.gta-th{width:84px}.gta-row{flex-wrap:wrap}.gta-row .btn{width:100%;justify-content:center}}
 .upd-card svg{width:14px;height:14px;flex:none;color:var(--dim)}
 .upd-page{max-width:860px}
 .upd-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:8px}
@@ -993,6 +976,13 @@ input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;bac
   .dz-search{max-width:none}}
 
 /* ---------- Campaigns: clipping campaigns to earn from */
+.cv-sec{margin:0 0 26px}
+.cv-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 4px}
+.cv-head h3{font-size:17px;font-weight:800;color:var(--text);margin:0}
+.cv-badge{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:6px;background:var(--brand);color:#fff;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+.cv-sub{font-size:13.5px;color:var(--dim);margin:0 0 14px}
+.cv-live{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:6px;background:#DCE6FF;color:#0A0F2E;font-size:11px;font-weight:800}
+
 .cp-note{font-size:13.5px;color:var(--dim);margin:-10px 0 16px}
 .cp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px}
 .cp-grid .dz-sk{height:330px}
@@ -3560,57 +3550,15 @@ const WN_ART = {
 const updRows = () => wnList().map(x => x.art
   ? `<div class="wn-big"><div class="wn-art ${x.art}">${typeof WN_ART[x.art] === "function" ? WN_ART[x.art]() : WN_ART[x.art] || ""}</div><div class="wn-big-t"><h3><span class="wn-ic">${ic(x.ic)}</span>${esc(x.t)}${x.tag ? `<em>${esc(x.tag)}</em>` : ""}</h3><p>${esc(x.d)}</p></div></div>`
   : `<div class="wn-tile"><span class="wn-ic">${ic(x.ic)}</span><div><h3>${esc(x.t)}${x.tag ? `<em>${esc(x.tag)}</em>` : ""}</h3><p>${esc(x.d)}</p></div></div>`).join("");
-// the pills above the Home heading: GTA live now, and connecting a posting account
+// the pills above the Home heading: live ClipVault campaigns, and connecting a posting account
 const updCard = () => {
   const ok = S.status?.open || {}, has = p => (S.accounts || []).some(a => a.platform === p);
   const pills = [];
-  pills.push(`<button class="upd-card" data-act="gta"><span class="upd-tag live"><i></i>GTA VI</span><span class="upd-txt">Clip GTA streams live right now</span>${ic("arrowr")}</button>`);
+  pills.push(`<button class="upd-card" data-act="go" data-v="campaigns"><span class="upd-tag live"><i></i>ClipVault</span><span class="upd-txt">Live campaigns paying per 1K views</span>${ic("arrowr")}</button>`);
   const pf = ["instagram", "tiktok"].find(p => ok[p] && !has(p));
   if (pf) pills.push(`<a class="upd-card" href="/oauth/${pf}/start"><span class="upd-tag ${pf}">${pf === "instagram" ? "Instagram" : "TikTok"}</span><span class="upd-txt">Connect to post clips</span>${ic("arrowr")}</a>`);
   return `<div class="hero-pills">${pills.join("")}</div>`;
 };
-
-// ---- GTA: everyone streaming it right now, in a pop-up; one click adds the streamer and starts clipping
-async function gtaOpen() {
-  const d = $("#formdlg"); if (d.open) return;
-  const draw = () => {
-    const list = Array.isArray(S.gta) ? S.gta.map(dzStreamRow) : null;
-    list?.forEach(r => S.dz.index.set(r.key, r));
-    const row = r => { const c = dzMine(r), lv = r.live || {};
-      const act = c?.live_job || STARTING.has(c?.id) ? `<button type="button" class="btn sm on" data-act="gtaopen" data-c="${esc(c.id)}"><span class="live-dot"></span>Clipping</button>`
-        : `<button type="button" class="btn sm primary" data-act="gtago" data-k="${esc(r.key)}"><span class="rdot"></span>Start clipping</button>`;
-      const pic = lv.thumb || r.cover || r.pic || "";      // Kick streams come without a picture of the stream: their cover or photo instead
-      return `<div class="gta-row"><span class="gta-th">${pic ? `<img src="${esc(pic)}" alt="" loading="lazy" onerror="this.remove()">` : ""}<i>LIVE</i></span>
-        <span class="gta-who"><b>${esc(r.name)}</b><span>${Number(lv.viewers || 0).toLocaleString()} watching · ${esc(lv.game || "GTA")}</span><em title="${esc(lv.title || "")}">${esc(lv.title || "")}</em></span>${act}</div>`; };
-    return list === null ? `<div class="gta-load">${dzSk(4, "gta-sk")}</div>`
-      : !list.length ? `<p class="help">Nobody is streaming GTA right now. Try again soon.</p>` : list.map(row).join("");
-  };
-  d.innerHTML = `<form method="dialog" class="dlg gta-dlg"><div class="gta-top"><div><span class="upd-tag live"><i></i>GTA VI</span><h2>Clip GTA, live right now</h2>
-      <p>Live in GTA now. One click to clip.</p></div>
-      <button class="btn icon ghost" value="x" aria-label="Close">${ic("x")}</button></div>
-    <div class="gta-list" id="gtaList">${draw()}</div></form>`;
-  d.onclose = () => { if (!d.open) d.innerHTML = ""; };
-  d.showModal();
-  S.gtaDraw = () => { const box = $("#gtaList"); if (box) put(box, draw()); };
-  if (!Array.isArray(S.gta) || Date.now() - (S.gtaAt || 0) > 120000) {
-    try { S.gta = (await api("/api/discover/gta")).streams; }
-    catch { S.gta = dzTrending().filter(r => /grand theft auto|\bgta\b/i.test(`${r.live?.game || ""} ${r.live?.title || ""}`)).map(r => ({...r, ...r.live, key: r.key})); }
-    S.gtaAt = Date.now(); S.gtaDraw();
-  }
-}
-async function gtaGo(b, k) {           // one click: add them, record now and every time they go live
-  const r = S.dz.index.get(k); if (!r) return;
-  b.disabled = true; b.innerHTML = `<span class="spin" style="width:13px;height:13px;border-width:2px"></span>Starting…`;
-  try {
-    const out = await send("/api/discover/follow", {name: r.name, channels: r.channels, live_on: r.live?.platform || ""});
-    const c = out.creator, had = S.creators.find(x => x.id === c.id);
-    if (had) Object.assign(had, c); else S.creators.push(c);
-    $("#formdlg").close();
-    if (out.waiting_for) toast(`${c.name} is saved. You're already recording ${out.waiting_for}: stop that one to record ${c.name} now.`, "bad");
-    else if (!out.recording) startingJob(c);
-    go("c:" + c.id, "clips"); tick();
-  } catch (e) { b.disabled = false; b.innerHTML = `<span class="rdot"></span>Start clipping`; throw e; }
-}
 
 // ---- a recording that was just started shows at once, as "starting", until the real one comes back from the server
 const STARTING = new Map();
@@ -3760,21 +3708,23 @@ async function loadDiscover(liveOnly) {
   drawDiscover();
   window._dzT = setTimeout(() => { if (S.view === "discover" && !document.hidden) loadDiscover(); }, 120000);   // live state changes; look again every 2 minutes
 }
+/* Home: live ClipVault campaigns, biggest budget first. Real data from
+   clipvaultclippings.com through /api/clipvault/campaigns — no invented
+   streamers, viewer counts or live badges. Clip here, submit on ClipVault. */
 async function loadHomeLive() {
-  const old = t => Date.now() - (t || 0) > 120000;
-  await Promise.all([(!Array.isArray(S.dz.fam) || old(S.dz.famAt)) && loadFamous(), (!Array.isArray(S.dz.live) || old(S.dz.liveAt)) && loadLive()].filter(Boolean));
+  if (S.cv.rows === null) await loadClipVaultCamps();
   drawShell(); drawHomeLive();
 }
 function drawHomeLive() {
   const box = $("#homeLive"); if (!box) return;
-  if (!box.querySelector("#fp_home")) box.innerHTML = `<section class="hl"><div class="dz-head"><div><h3><span class="live-dot"></span>Trending live now</h3></div>
-      <button class="btn sm" data-act="go" data-v="discover">All live streams ${ic("arrowr")}</button></div>${dzStage("fp_home")}<div class="hl-sk"></div></section>
-    <section class="hl"><div class="dz-head"><div><h3>Famous streamers</h3><p>Save one and it's clipped when they go live.</p></div>
-      <button class="btn sm" data-act="go" data-v="discover">${ic("search")}Find any streamer</button></div><div class="hl-fam"></div></section>`;
-  const ready = Array.isArray(S.dz.fam) || Array.isArray(S.dz.live), live = ready ? dzTrending() : [];
-  put(box.querySelector(".hl-sk"), !ready ? `<div class="dz-sk fp-sk"></div>` : live.length ? "" : `<div class="dz-empty">Nobody big is live right now. Save a streamer below and ClipVault Studio clips them the moment they go live.</div>`);
-  dzFill($("#fp_home"), live);
-  put(box.querySelector(".hl-fam"), !ready ? dzSk(5, "fc-grid") : `<div class="fc-grid">${dzOffline().slice(0, 10).map(dzFamCard).join("")}</div>`);
+  const head = `<section class="hl"><div class="dz-head"><div><h3>Live campaigns</h3>
+      <p>ClipVault campaigns paying now, in USD per 1,000 verified views.</p></div>
+      <button class="btn sm" data-act="go" data-v="campaigns">All campaigns ${ic("arrowr")}</button></div>`;
+  if (S.cv.rows === null) return put(box, head + dzSk(4, "cp-grid cp-home") + `</section>`);
+  const rows = [...S.cv.rows].sort((a, b) => (b.budget - a.budget) || (b.rpm - a.rpm)).slice(0, 4);
+  put(box, head + (rows.length
+    ? `<div class="cp-grid cp-home">${rows.map(cvCard).join("")}</div>`
+    : `<div class="dz-empty">${S.cv.err ? esc(S.cv.err) + " " : ""}No live campaigns right now. <a href="https://www.clipvaultclippings.com" target="_blank" rel="noopener">Check ClipVault</a> for new ones.</div>`) + `</section>`);
 }
 function drawDiscover() {
   if (!$("#dz_fam")) return;
@@ -3917,14 +3867,14 @@ function cpgVideos(e) {      // every video and recording made for this campaign
       ${clips.length ? `<div class="grid">${clips.map(c => clipHtml(j, c)).join("")}</div>` : `<p class="cpg-none">No clips from this one yet.</p>`}</section>`;
   }).join("");
 }
-function campaignsWire() { drawCampView(); }
+function campaignsWire() { drawCampView(); loadClipVaultCamps(); }
 function drawCampView() {
   const box = $("#cpv"); if (!box) return;
   const v = S.cpv || "find", n = S.mc.list.length;
   const tabs = "";
   if (v === "find") {
     const flow = campFlow();
-    box.innerHTML = `${flow ? `<div class="cf-card">${flow}</div>` : ""}<div class="cp-tools"><label class="cp-search">${ic("search")}<input id="cp_q" type="search" autocomplete="off" placeholder="Search campaigns or brands" aria-label="Search campaigns"></label>
+    box.innerHTML = `<div id="cv_camps"></div>${flow ? `<div class="cf-card">${flow}</div>` : ""}<div class="cp-tools"><label class="cp-search">${ic("search")}<input id="cp_q" type="search" autocomplete="off" placeholder="Search campaigns or brands" aria-label="Search campaigns"></label>
       <select id="cp_sort" class="cp-sort" aria-label="Sort campaigns"><option value="popular">Most popular</option><option value="rate">Highest pay</option><option value="left">Most budget left</option><option value="new">Newest</option></select>
       <span class="cp-note" id="cp_note"></span></div><div id="cp_grid"></div>`;
     $("#cp_q").value = S.cp.q; $("#cp_sort").value = S.cp.sort;
@@ -3955,6 +3905,36 @@ function drawCampView() {
   box.innerHTML = campPage(e, u);
   loadCampDetail(e.id);
 }
+
+/* ClipVault campaigns: live from clipvaultclippings.com, shown first. Clip here, submit there. */
+S.cv = {rows: null, err: ""};
+async function loadClipVaultCamps() {
+  drawClipVaultCamps();
+  try { const r = await api("/api/clipvault/campaigns"); S.cv.rows = r.campaigns || []; S.cv.err = r.error || ""; }
+  catch (e) { S.cv.rows = []; S.cv.err = e.message; }
+  drawClipVaultCamps(); drawHomeLive();
+}
+function cvCard(c) {
+  const left = c.budget_left != null ? c.budget_left : c.budget;
+  const pct = c.budget ? Math.max(2, Math.min(100, (c.budget - left) / c.budget * 100)) : 0;
+  return `<article class="cp">
+      <div class="cp-top">${c.thumbnail_url ? `<img src="${esc(c.thumbnail_url)}" alt="" loading="lazy">` : `<span class="sc-none"></span>`}
+        <span class="cp-rate">$${Number(c.rpm || 0).toFixed(2).replace(/\.00$/, "")} per 1K views</span></div>
+      <div class="cp-body"><div class="cp-brand">${c.logo_url ? `<img src="${esc(c.logo_url)}" alt="" loading="lazy">` : ""}<span>${esc(c.creator || "ClipVault")}</span><span class="cv-live">${c.is_active ? "Live" : "Closed"}</span></div>
+        <b class="cp-title" title="${esc(c.name)}">${esc(c.name)}</b>
+        <div class="cp-bar"><i style="width:${pct.toFixed(0)}%"></i></div>
+        <div class="cp-meta"><span><b>${cpMoney(left)}</b> left of ${cpMoney(c.budget)}</span><span>${esc((c.platforms || []).join(" · "))}</span></div>
+        <div class="cp-acts"><a class="btn sm primary" href="${esc(c.url)}" target="_blank" rel="noopener">Open on ClipVault ${ic("upright")}</a></div></div></article>`;
+}
+function drawClipVaultCamps() {
+  const box = $("#cv_camps"); if (!box) return;
+  const head = `<div class="cv-sec"><div class="cv-head"><h3>ClipVault campaigns</h3><span class="cv-badge">ClipVault</span></div>
+    <p class="cv-sub">Live campaigns from clipvaultclippings.com, paid in USD per 1,000 verified views. Make the clip here in Studio, then submit it on ClipVault.</p>`;
+  if (S.cv.rows === null) return put(box, head + dzSk(3, "cp-grid") + `</div>`);
+  if (!S.cv.rows.length) return put(box, head + `<div class="dz-empty">${S.cv.err ? esc(S.cv.err) + " " : ""}No live campaigns right now. <a href="https://www.clipvaultclippings.com" target="_blank" rel="noopener">Check ClipVault</a> for new ones.</div></div>`);
+  put(box, head + `<div class="cp-grid">${S.cv.rows.map(cvCard).join("")}</div></div>`);
+}
+
 async function loadCampaigns() {
   drawCampaigns();
   try { const r = await api("/api/campaigns"); S.cp.rows = r.campaigns; S.cp.source = r.source; S.cp.err = ""; }
@@ -9290,8 +9270,6 @@ document.addEventListener("click", async e => {
         drawRising(); toast("Clipping it now with this streamer's settings. Its clips show on their page.", "ok"); return tick();
       } finally { b.disabled = false; }
     }
-    if (a === "gta") return gtaOpen();
-    if (a === "gtago") return gtaGo(b, d.k);
     if (a === "gtaopen") { $("#formdlg").close(); return go("c:" + d.c, "clips"); }
     if (a === "canceljob") {
       if (!await ask("Cancel this video?", "It stops now. Any clips already made are kept.", "Cancel video", true)) return;
