@@ -7,7 +7,7 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 1. [x] web/landing.html — rewritten 2026-12-20 (branch rewrite/2026-12-20-landing)
 2. [x] web/auth.html — rewritten 2026-12-20 (branch rewrite/2026-12-20-auth)
 3. [x] web/legal.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-legal)
-4. [ ] web/reset.html
+4. [x] web/reset.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-reset)
 5. [ ] web/admin.html
 6. [ ] web/index.html (in sections)
 
@@ -89,3 +89,9 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 - Value added: (1) a plain-English "short version" summary card at the top of every document (clearly labelled non-binding; e.g. Privacy leads with no-sell / no-ads / no-training, Terms with "your content stays yours"); (2) auto-generated "On this page" contents + copyable section anchors + find-in-page with match highlighting/count, so a specific answer (cookies, deletion, liability) is one jump away; (3) Data deletion now opens with three direct action cards into `/app/settings` and `/app` instead of instructions buried in prose; plus reading progress bar, A+ text size, print stylesheet, skip link, reduced-motion support.
 - Verified: headless-Chrome screenshots desktop 1280px (Privacy) + mobile 390px (Data deletion) in rewrite-screenshots/2026-12-21-legal-*.png; JS syntax checked; legal-text identity check passed for all four articles; placeholders/routes diffed against the original.
 - PR: https://github.com/sattuuv/cvcstudio/pull/3 — opened 2026-12-21, merge pending Satyendra approval.
+
+### 2026-12-21 — web/reset.html (continuous night session)
+- Fresh implementation (9,872 -> 17,626 bytes), same contracts (`POST /api/auth/forgot`, `POST /api/auth/reset`, min 8 chars), navy/red, reshuffled: top bar + centred card + step indicator, guidance strip below card.
+- Research: password recovery high abandonment (~75% drop-out, Spool analysis via https://webdesignuiux.com/password-reset-ux/ , https://www.originux.com/resources/blog/password-reset-flow-design-best-practices-mistakes/); NIST SP 800-63B length over composition, allow paste, show toggle.
+- Value: sent-state checklist with typed email, 1h expiry, resend 60s cooldown, wrong-email fix, expired-token escape; show/hide toggles, live length meter, match feedback.
+- Screenshots: your_files/2026-12-21-reset-desktop.png, -mobile.png.
