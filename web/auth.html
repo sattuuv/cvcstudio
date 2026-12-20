@@ -8,166 +8,465 @@
 <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
-:root{--brand:#C8102E;--brand-hi:#E5323F;--ink:#0A0F2E;--soft:#DCE6FF;--line-b:#B9C9F5;--deep:#8F0B21;
-  --frame:#0A0F2E;--frame-2:#141B45;--frame-text:#EEF1FB;--frame-dim:#9AA3C7;
-  --muted:#F7F8FC;--line:#E3E7F2;--line-2:#CBD3EA;--text:#0A0F2E;--dim:#4A5170;--faint:#7C84A6;--bad:#D3343F;--bad-soft:#FDECEE;
-  --r-lg:16px;--r:12px;--r-sm:8px;color-scheme:light}
+:root{
+  --navy:#0A0F2E; --navy-2:#141B45; --red:#C8102E; --red-hi:#E5323F; --red-deep:#8F0B21;
+  --paper:#F7F8FC; --line:#E3E7F2; --line-2:#CBD3EA; --dim:#4A5170; --faint:#7C84A6;
+  --bad:#B4232E; --bad-soft:#FDECEE; --ok:#11705F; --ok-soft:#E6F5F0; --warn-soft:#FFF4E0; --warn:#8A5A00;
+  color-scheme:light;
+}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-html{scroll-behavior:smooth}
-body{margin:0;background:#fff;color:var(--text);font:16px/1.55 "Geist","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-h1,h2,h3,p{margin:0}
+body{margin:0;background:var(--paper);color:var(--navy);
+  font:16px/1.55 "Geist","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,p,ol,ul{margin:0}
 a{color:inherit}
-svg{width:18px;height:18px;flex:none;fill:currentColor}
-:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 20px;border-radius:var(--r);border:1px solid var(--line-2);background:#fff;color:var(--text);
-  font:inherit;font-weight:600;font-size:15px;cursor:pointer;text-decoration:none;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
-.btn:hover{background:var(--muted);border-color:#C3CBE6}
-.btn.primary{background:var(--brand);border-color:var(--brand);color:var(--ink)}
-.btn.primary:hover{background:var(--brand-hi);border-color:var(--brand-hi)}
-.btn.dark{background:var(--ink);border-color:var(--ink);color:#fff}.btn.dark:hover{background:#1C2560;border-color:#1C2560}
-.btn.sm{height:38px;padding:0 14px;font-size:14px}
-.btn.lg{height:52px;padding:0 26px;font-size:16px}
-.btn:disabled{opacity:.5;cursor:default}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.skip{position:absolute;left:-999px;top:0;background:var(--navy);color:#fff;padding:10px 16px;z-index:5}
+.skip:focus{left:0}
 
-body{min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);background:var(--frame)}
-.side{color:var(--frame-text);padding:40px 48px;display:flex;flex-direction:column;justify-content:space-between;min-height:100vh}
-.side img{height:38px}
-.side h1{font-size:clamp(30px,3.2vw,42px);line-height:1.1;letter-spacing:-.03em;font-weight:700;color:#fff;max-width:440px}
-.side h1 em{font-style:normal;color:var(--brand)}
-.side ul{list-style:none;padding:0;margin:28px 0 0;display:flex;flex-direction:column;gap:14px;color:var(--frame-dim);font-size:16px}
-.side li{display:flex;gap:12px;align-items:flex-start}.side li svg{color:var(--brand);margin-top:3px}
-.side small{color:var(--frame-dim);font-size:13px}
-.main{background:#fff;margin:8px 8px 8px 0;border-radius:var(--r-lg);display:grid;place-items:center;padding:32px 20px}
-.card{width:100%;max-width:400px}
-.card h2{font-size:28px;font-weight:700;letter-spacing:-.03em;color:var(--ink)}
-#formside>#p{color:var(--dim);margin:8px 0 26px}
+/* ---------- top bar: logo left, account switch right ---------- */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:14px clamp(16px,4vw,44px);background:#fff;border-bottom:1px solid var(--line)}
+.topbar .logo img{height:36px;display:block}
+.topbar nav{display:flex;align-items:center;gap:18px;font-size:14px}
+.topbar nav .plain{color:var(--dim);text-decoration:none;font-weight:500}
+.topbar nav .plain:hover{color:var(--red-deep)}
+.switch{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:999px;
+  border:1.5px solid var(--navy);color:var(--navy);font-weight:600;text-decoration:none;white-space:nowrap;
+  transition:background-color .15s ease,color .15s ease}
+.switch:hover{background:var(--navy);color:#fff}
+.switch span{color:var(--faint);font-weight:500}
+.switch:hover span{color:#C9D2F2}
+
+/* ---------- layout: form left, guide right ---------- */
+.layout{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);
+  gap:clamp(20px,4vw,56px);max-width:1180px;margin:0 auto;
+  padding:clamp(24px,5vh,56px) clamp(16px,4vw,44px) 48px;align-items:start}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.panel{background:#fff;border:1px solid var(--line);border-radius:20px;
+  padding:clamp(22px,3.4vw,38px);animation:rise .45s ease both}
+.guide{animation:rise .45s .08s ease both}
+
+/* mode tabs sit at the very top of the card */
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--paper);
+  border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:26px}
+.tabs a{display:flex;align-items:center;justify-content:center;height:42px;border-radius:9px;
+  font-weight:600;font-size:15px;color:var(--dim);text-decoration:none;transition:background-color .15s ease,color .15s ease}
+.tabs a:hover{color:var(--navy)}
+.tabs a[aria-current="page"]{background:var(--navy);color:#fff}
+.panel h1{font-size:30px;line-height:1.12;letter-spacing:-.03em;font-weight:800}
+.lede{color:var(--dim);margin:8px 0 22px}
+.headsup{display:flex;gap:10px;background:var(--warn-soft);color:var(--warn);
+  border-radius:12px;padding:12px 14px;font-size:14px;font-weight:500;margin-bottom:20px}
+.headsup svg{flex:none;margin-top:2px}
+
 form{display:flex;flex-direction:column;gap:16px}
-label{display:flex;flex-direction:column;gap:7px;font-size:13px;font-weight:600;color:var(--dim)}
-input{height:46px;padding:0 14px;border-radius:var(--r-sm);border:1px solid var(--line-2);background:#fff;font:inherit;color:var(--text);outline:none;transition:border-color .15s ease,background-color .15s ease}
-input:hover{border-color:#C3CBE6}input:focus{border-color:var(--brand);background:#fff}
-input:focus-visible{outline:none}
-input::placeholder{color:var(--faint)}
-.btn{width:100%;height:48px}
-.or{display:flex;align-items:center;gap:14px;color:var(--faint);font-size:13px;margin:20px 0}
-.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
-.err{display:none;background:var(--bad-soft);color:var(--bad);padding:11px 14px;border-radius:var(--r);font-size:14px;font-weight:500}
+.field{display:flex;flex-direction:column;gap:7px}
+.field label{font-size:13px;font-weight:600;color:var(--dim)}
+.field input{height:48px;padding:0 14px;border-radius:10px;border:1px solid var(--line-2);
+  background:#fff;font:inherit;color:var(--navy);width:100%;
+  transition:border-color .15s ease}
+.field input:hover{border-color:#AEBBDE}
+.field input:focus{border-color:var(--red);outline:none}
+.field input[aria-invalid="true"]{border-color:var(--bad)}
+.fielderr{font-size:13px;color:var(--bad);font-weight:500}
+.typo{font-size:13px;color:var(--dim)}
+.typo button{border:0;background:none;padding:0;font:inherit;font-weight:600;color:var(--red-deep);cursor:pointer}
+.typo button:hover{text-decoration:underline}
+.pwbox{position:relative}
+.pwbox input{padding-right:52px}
+.pwbox button{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:38px;height:38px;
+  border:0;border-radius:8px;background:transparent;color:var(--faint);display:grid;place-items:center;cursor:pointer;
+  transition:color .15s ease,background-color .15s ease}
+.pwbox button:hover{color:var(--navy);background:var(--paper)}
+.pwbox button[aria-pressed="true"]{color:var(--red-deep)}
+.pwmeta{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px}
+.pwrule{display:inline-flex;align-items:center;gap:6px;color:var(--faint);font-weight:500}
+.pwrule .dot{width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line-2);
+  display:grid;place-items:center;color:transparent}
+.pwrule.met{color:var(--ok)}
+.pwrule.met .dot{background:var(--ok);border-color:var(--ok);color:#fff}
+.meter{display:flex;gap:4px;flex:1;max-width:130px}
+.meter i{height:5px;flex:1;border-radius:99px;background:var(--line)}
+.meter[data-score="1"] i:nth-child(1){background:var(--red-hi)}
+.meter[data-score="2"] i:nth-child(-n+2){background:#E8A13A}
+.meter[data-score="3"] i:nth-child(-n+3){background:#2E9E7B}
+.meter[data-score="4"] i{background:var(--ok)}
+.caps{font-size:13px;color:var(--warn);font-weight:500}
+.forgot{align-self:flex-end;font-size:13px;font-weight:600;color:var(--red-deep);text-decoration:none;margin-top:-6px}
+.forgot:hover{text-decoration:underline}
+
+.err{display:none;background:var(--bad-soft);color:var(--bad);padding:12px 14px;
+  border-radius:12px;font-size:14px;font-weight:500}
 .err.on{display:block}
-.note{background:#E6F5F0;color:#11705F;padding:11px 14px;border-radius:var(--r);font-size:14px;font-weight:500;margin-bottom:14px}
-.check{display:none;text-align:center}
-.check.on{display:block}
-.check .ico{width:56px;height:56px;border-radius:16px;margin:0 auto 16px;background:var(--brand-soft, #E5323F);color:var(--deep);display:grid;place-items:center}
-.check .ico svg{width:28px;height:28px;fill:currentColor}
-.check h2{margin:0 0 8px}
-.check p{color:var(--dim);line-height:1.6;margin:0 0 6px}
-.check b{color:var(--text)}
-.check .small{font-size:13px;color:var(--faint);margin-top:14px}
-.check a{color:var(--deep);font-weight:600;text-decoration:none}
-.swap{margin-top:22px;text-align:center;color:var(--dim);font-size:15px}
-.swap a{color:var(--deep);font-weight:600;text-decoration:none}.swap a:hover{text-decoration:underline}
-.hint{font-size:13px;color:var(--faint);font-weight:400}
-.pwrow{display:flex;justify-content:space-between;align-items:baseline}
-.pwbox{position:relative;display:block}
-.pwbox input{width:100%;padding-right:48px}
-.pwbox button{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:36px;height:36px;border:0;border-radius:8px;background:transparent;color:var(--faint);display:grid;place-items:center;cursor:pointer;transition:color .15s ease,background-color .15s ease}
-.pwbox button:hover{color:var(--text);background:var(--muted, #F7F8FC)}
-.pwbox button svg{width:18px;height:18px;fill:currentColor}
-.pwbox button[aria-pressed=true]{color:var(--deep)}
-.pwrow a{font-size:13px;font-weight:600;color:var(--deep);text-decoration:none}.pwrow a:hover{text-decoration:underline}
-.legal{margin-top:14px;font-size:12px;color:var(--faint);text-align:center;line-height:1.5}
+.note{background:var(--ok-soft);color:var(--ok);padding:12px 14px;border-radius:12px;
+  font-size:14px;font-weight:500;margin-bottom:16px}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;height:50px;width:100%;
+  padding:0 22px;border-radius:12px;border:1.5px solid var(--line-2);background:#fff;color:var(--navy);
+  font:inherit;font-weight:600;font-size:15px;cursor:pointer;text-decoration:none;white-space:nowrap;
+  transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+.btn:hover{background:var(--paper)}
+.btn.primary{background:var(--red);border-color:var(--red);color:#fff;font-size:16px}
+.btn.primary:hover{background:var(--red-hi);border-color:var(--red-hi)}
+.btn:disabled{opacity:.55;cursor:default}
+.legal{font-size:12px;color:var(--faint);text-align:center;line-height:1.5;margin-top:2px}
 .legal a{color:var(--dim)}
-.g{width:20px;height:20px}
-.mobile-logo{display:none}
-@media (max-width:860px){body{grid-template-columns:1fr;background:#fff}.side{display:none}.main{margin:0;border-radius:0;min-height:100vh;align-content:center}.mobile-logo{display:block;height:34px;margin-bottom:28px}}
+.or{display:flex;align-items:center;gap:14px;color:var(--faint);font-size:13px;margin:20px 0 14px}
+.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
+
+/* ---------- confirm-your-email state: numbered next steps ---------- */
+.check .badge{width:54px;height:54px;border-radius:16px;background:var(--navy);color:#fff;
+  display:grid;place-items:center;margin-bottom:18px}
+.check h1{font-size:28px}
+.check h1:focus{outline:none}
+.check .sent{color:var(--dim);margin:10px 0 22px}
+.check .sent b{color:var(--navy);word-break:break-all}
+.steps{list-style:none;padding:0;display:flex;flex-direction:column;gap:0;margin-bottom:24px}
+.steps li{display:flex;gap:14px;position:relative;padding-bottom:20px}
+.steps li:last-child{padding-bottom:0}
+.steps li::before{content:"";position:absolute;left:15px;top:34px;bottom:2px;width:2px;background:var(--line)}
+.steps li:last-child::before{display:none}
+.steps .n{flex:none;width:32px;height:32px;border-radius:50%;background:var(--red);color:#fff;
+  display:grid;place-items:center;font-weight:700;font-size:14px;position:relative}
+.steps b{display:block;font-size:15px;padding-top:4px}
+.steps p{color:var(--dim);font-size:14px}
+.check .row{display:flex;flex-direction:column;gap:10px}
+.check .small{font-size:13px;color:var(--faint);margin-top:18px;line-height:1.6}
+.check .small a{color:var(--red-deep);font-weight:600;text-decoration:none}
+.check .small a:hover{text-decoration:underline}
+
+/* ---------- right guide column ---------- */
+.guide-card{background:var(--navy);color:#EEF1FB;border-radius:20px;padding:clamp(22px,3vw,34px)}
+.guide-card .kicker{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--red-hi)}
+.guide-card h2{font-size:clamp(24px,2.6vw,32px);line-height:1.15;letter-spacing:-.025em;font-weight:800;color:#fff;margin:10px 0 8px}
+.guide-card h2 em{font-style:normal;color:var(--red-hi)}
+.guide-card>p{color:#9AA3C7;font-size:15px}
+.timeline{list-style:none;padding:0;margin:26px 0 4px}
+.timeline li{display:flex;gap:16px;position:relative;padding-bottom:24px}
+.timeline li:last-child{padding-bottom:6px}
+.timeline li::before{content:"";position:absolute;left:17px;top:40px;bottom:4px;width:2px;background:#2A3368}
+.timeline li:last-child::before{display:none}
+.timeline .n{flex:none;width:36px;height:36px;border-radius:12px;background:var(--navy-2);
+  border:1px solid #2A3368;color:#fff;display:grid;place-items:center;font-weight:700;position:relative}
+.timeline li:first-child .n{background:var(--red);border-color:var(--red)}
+.timeline b{display:block;color:#fff;font-size:16px;padding-top:5px}
+.timeline p{color:#9AA3C7;font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+.chips span{display:inline-flex;align-items:center;gap:7px;border:1px solid #2A3368;border-radius:999px;
+  padding:7px 13px;font-size:13px;font-weight:600;color:#DCE6FF}
+.chips svg{color:#2E9E7B;flex:none}
+.styles{margin-top:20px;background:#fff;border:1px solid var(--line);border-radius:20px;padding:20px}
+.styles h3{margin:0 0 4px;font-size:16px;letter-spacing:-.01em}
+.styles p{color:var(--dim);font-size:14px;margin-bottom:16px}
+.style-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.style-row figure{margin:0}
+.style-row img{display:block;width:100%;aspect-ratio:9/13;object-fit:cover;object-position:top;border-radius:12px;border:1px solid var(--line)}
+.style-row figcaption{text-align:center;font-size:13px;font-weight:600;color:var(--dim);padding-top:8px}
+.foot{max-width:1180px;margin:0 auto;padding:0 clamp(16px,4vw,44px) 36px;
+  display:flex;flex-wrap:wrap;gap:8px 20px;color:var(--faint);font-size:13px}
+.foot a{color:var(--dim);text-decoration:none}
+.foot a:hover{text-decoration:underline}
+
+@media (max-width:900px){
+  .layout{grid-template-columns:1fr;padding-top:20px}
+  .guide{order:2}
+  .topbar nav .plain{display:none}
+  .panel h1{font-size:26px}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<aside class="side">
-  <a href="/" aria-label="ClipVault Studio home"><img src="/brand/logo-light.svg" alt="ClipVault Studio"></a>
-  <div>
-    <h1>Clips from every stream, <em>without watching all of it.</em></h1>
-    <ul>
-      <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Records live streams and clips them as they happen</span></li>
-      <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Vertical shorts with word-by-word captions and a hook</span></li>
-      <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Free and open source: runs on your own AI key</span></li>
-    </ul>
-  </div>
-  <small>© <span id="year"></span> ClipVault Studio · <a href="/privacy" style="color:inherit">Privacy</a> · <a href="/terms" style="color:inherit">Terms</a></small>
-</aside>
-<main class="main"><div class="card">
-  <a href="/"><img class="mobile-logo" src="/brand/logo.svg" alt="ClipVault Studio"></a>
-  <div class="check" id="check" role="status">
-    <div class="ico"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48Zm-96,85.15L52.57,64H203.43ZM98.71,128,40,181.81V74.19Zm11.84,10.85,12,11.05a8,8,0,0,0,10.82,0l12-11.05,58,53.15H52.57ZM157.29,128,216,74.18V181.82Z"/></svg></div>
-    <h2>Confirm your email</h2>
-    <p>We sent a link to <b id="ckmail">your email</b>.</p>
-    <p>Open it and press the link, then come back here and sign in.</p>
-    <p class="small">Nothing there? Check spam or promotions. Signing in again sends a new link. · <a href="/login" id="ckback">Back to sign in</a></p>
-  </div>
-  <div id="formside">
-  <h2 id="h"></h2><p id="p"></p>
-  <a class="btn" id="google" href="/auth/google/start" hidden>
-    <svg class="g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.6 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.2 5.5-4.7 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z"/><path fill="#AA0E2D" d="M10.5 28.6A14.5 14.5 0 0 1 9.7 24c0-1.6.3-3.2.8-4.6l-7.9-6.2A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.8l7.9-6.2z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.2C6.5 42.6 14.6 48 24 48z"/></svg>
-    <span id="gtext"></span></a>
-  <div class="or" id="or" hidden>or use your email</div>
-  <form id="f" novalidate>
-    <div class="err" id="err" role="alert"></div>
-    <label id="namebox">Your name<input id="name" autocomplete="name" placeholder="What should we call you?" maxlength="80"></label>
-    <label>Email<input id="email" type="email" autocomplete="email" placeholder="you@example.com" required></label>
-    <label><span class="pwrow">Password<a href="/reset" id="forgot">Forgot password?</a></span><span class="pwbox"><input id="password" type="password" required minlength="8" placeholder="Your password"><button type="button" id="pwshow" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M247.31,124.76c-.35-.79-8.82-19.58-27.65-38.41C194.57,61.26,162.88,48,128,48S61.43,61.26,36.34,86.35C17.51,105.18,9,124,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208s66.57-13.26,91.66-38.34c18.83-18.83,27.3-37.61,27.65-38.4A8,8,0,0,0,247.31,124.76ZM128,192c-30.78,0-57.67-11.19-79.93-33.25A133.47,133.47,0,0,1,25,128,133.33,133.33,0,0,1,48.07,97.25C70.33,75.19,97.22,64,128,64s57.67,11.19,79.93,33.25A133.46,133.46,0,0,1,231.05,128C223.84,141.46,192.43,192,128,192Zm0-112a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Z"/></svg></button></span><span class="hint" id="pwhint">At least 8 characters.</span></label>
-    <button class="btn primary" id="go"></button>
-  </form>
-  <p class="legal" id="legal">By continuing you agree to our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
-  <p class="swap" id="swap"></p>
-  </div>
-</div></main>
+<a class="skip" href="#f">Skip to the form</a>
+
+<header class="topbar">
+  <a class="logo" href="/" aria-label="ClipVault Studio home"><img src="/brand/logo.svg" alt="ClipVault Studio"></a>
+  <nav aria-label="Account">
+    <a class="plain" href="/">Back to home</a>
+    <a class="switch" id="switch" href="/signup"></a>
+  </nav>
+</header>
+
+<div class="layout">
+  <!-- form column (left) -->
+  <main class="panel">
+    <div class="check" id="check" role="status" hidden>
+      <div class="badge"><svg width="26" height="26" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48Zm-96,85.15L52.57,64H203.43ZM98.71,128,40,181.81V74.19Zm11.84,10.85,12,11.05a8,8,0,0,0,10.82,0l12-11.05,58,53.15H52.57ZM157.29,128,216,74.18V181.82Z"/></svg></div>
+      <h1>One click left — check your inbox</h1>
+      <p class="sent">We sent a confirmation link to <b id="ckmail">your email</b>. Your account is made; it just needs that click before you can sign in.</p>
+      <ol class="steps">
+        <li><span class="n">1</span><div><b>Open the email</b><p>It usually lands within a minute. Not there? Look in spam or promotions.</p></div></li>
+        <li><span class="n">2</span><div><b>Press the confirmation link</b><p>That proves the inbox is yours. Nothing else to fill in.</p></div></li>
+        <li><span class="n">3</span><div><b>Come back and sign in</b><p>Use the same email and password you just chose.</p></div></li>
+      </ol>
+      <div class="row">
+        <a class="btn primary" id="openinbox" href="/login" hidden></a>
+        <a class="btn" href="/login" id="ckback">Back to sign in</a>
+      </div>
+      <p class="small">Typed the wrong email? <a href="/signup" id="ckagain">Create the account again</a> with the right one.
+      Link expired or lost? Signing in again sends a fresh one.</p>
+    </div>
+
+    <div id="formside">
+      <div class="tabs" role="navigation" aria-label="Sign in or create account">
+        <a id="tab-login" href="/login">Sign in</a>
+        <a id="tab-signup" href="/signup">Create account</a>
+      </div>
+      <h1 id="h"></h1>
+      <p class="lede" id="p"></p>
+      <div class="headsup" id="headsup" hidden>
+        <svg width="18" height="18" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48Zm-96,85.15L52.57,64H203.43ZM98.71,128,40,181.81V74.19Zm11.84,10.85,12,11.05a8,8,0,0,0,10.82,0l12-11.05,58,53.15H52.57ZM157.29,128,216,74.18V181.82Z"/></svg>
+        <span>Heads up: after you create the account we email you a confirmation link. Use an inbox you can open right now, so you are not stuck waiting.</span>
+      </div>
+      <form id="f" novalidate>
+        <div class="err" id="err" role="alert"></div>
+        <div class="field" id="namebox">
+          <label for="name">Your name</label>
+          <input id="name" autocomplete="name" placeholder="What should we call you?" maxlength="80">
+        </div>
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required aria-describedby="emailerr">
+          <p class="typo" id="typo" hidden></p>
+          <p class="fielderr" id="emailerr" hidden></p>
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <span class="pwbox">
+            <input id="password" type="password" required minlength="8" placeholder="Your password" aria-describedby="pwerr">
+            <button type="button" id="pwshow" aria-label="Show password" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M247.31,124.76c-.35-.79-8.82-19.58-27.65-38.41C194.57,61.26,162.88,48,128,48S61.43,61.26,36.34,86.35C17.51,105.18,9,124,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208s66.57-13.26,91.66-38.34c18.83-18.83,27.3-37.61,27.65-38.4A8,8,0,0,0,247.31,124.76ZM128,192c-30.78,0-57.67-11.19-79.93-33.25A133.47,133.47,0,0,1,25,128,133.33,133.33,0,0,1,48.07,97.25C70.33,75.19,97.22,64,128,64s57.67,11.19,79.93,33.25A133.46,133.46,0,0,1,231.05,128C223.84,141.46,192.43,192,128,192Zm0-112a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Z"/></svg>
+            </button>
+          </span>
+          <div class="pwmeta" id="pwmeta">
+            <span class="pwrule" id="pwrule"><span class="dot"><svg width="10" height="10" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg></span>At least 8 characters — that is the only rule</span>
+            <span class="meter" id="meter" data-score="0" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          </div>
+          <p class="caps" id="caps" hidden>Caps Lock is on — passwords care about capital letters.</p>
+          <p class="fielderr" id="pwerr" hidden></p>
+        </div>
+        <a class="forgot" href="/reset" id="forgot">Forgot password?</a>
+        <button class="btn primary" id="go" type="submit"></button>
+        <p class="legal">By continuing you agree to our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+      </form>
+      <div id="googlewrap" hidden>
+        <div class="or">or continue with</div>
+        <a class="btn" id="google" href="/auth/google/start">
+          <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.6 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.2 5.5-4.7 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z"/><path fill="#AA0E2D" d="M10.5 28.6A14.5 14.5 0 0 1 9.7 24c0-1.6.3-3.2.8-4.6l-7.9-6.2A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.8l7.9-6.2z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.2C6.5 42.6 14.6 48 24 48z"/></svg>
+          <span id="gtext"></span>
+        </a>
+      </div>
+    </div>
+  </main>
+
+  <!-- guide column (right) -->
+  <aside class="guide">
+    <div class="guide-card">
+      <p class="kicker">ClipVault Studio</p>
+      <h2>Clips from every stream, <em>without watching all of it.</em></h2>
+      <p>Here is exactly what happens after this page — no surprises, no card, no credits.</p>
+      <ol class="timeline">
+        <li><span class="n">1</span><div><b id="step1">Sign in</b><p id="step1p">One account for your streams, clips and captions.</p></div></li>
+        <li><span class="n">2</span><div><b>Add a stream or a video</b><p>It records live streams and clips them as they happen, or works through a recording you already have.</p></div></li>
+        <li><span class="n">3</span><div><b>Pick your shorts</b><p>Vertical clips with word-by-word captions and a hook. The AI suggests; you stay the editor.</p></div></li>
+      </ol>
+      <div class="chips">
+        <span><svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>No watermark</span>
+        <span><svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>No credits</span>
+        <span><svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>Free &amp; open source</span>
+        <span><svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32-11.32Z"/></svg>Runs on your own AI key</span>
+      </div>
+    </div>
+    <div class="styles">
+      <h3>Caption styles, ready to post</h3>
+      <p>Word-by-word captions in the style you pick — no watermark on any of them.</p>
+      <div class="style-row">
+        <figure><img src="/brand/demo-clean.jpg" alt="Clean caption style on a vertical clip"><figcaption>Clean</figcaption></figure>
+        <figure><img src="/brand/demo-hype.jpg" alt="Hype caption style on a vertical clip"><figcaption>Hype</figcaption></figure>
+        <figure><img src="/brand/demo-bounce.jpg" alt="Bounce caption style on a vertical clip"><figcaption>Bounce</figcaption></figure>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<footer class="foot">
+  <span>© <span id="year"></span> ClipVault Studio</span>
+  <a href="/privacy">Privacy</a>
+  <a href="/terms">Terms</a>
+  <a href="/">Home</a>
+</footer>
+
 <script>
-document.getElementById("year").textContent = new Date().getFullYear();
-const $ = id => document.getElementById(id), up = location.pathname === "/signup";
-const next = new URLSearchParams(location.search).get("next");
+const $ = id => document.getElementById(id);
+const up = location.pathname === "/signup";
+const qs = new URLSearchParams(location.search);
+const next = qs.get("next");
+/* only a plain local path may be the destination — never another site */
 const dest = next && /^\/(?![\/\\])[^\\\t\r\n]*$/.test(next) ? next : "/app";
+const withNext = path => next && dest !== "/app" ? path + "?next=" + encodeURIComponent(dest) : path;
+
+$("year").textContent = new Date().getFullYear();
 document.title = up ? "Create your ClipVault Studio account" : "Sign in to ClipVault Studio";
 $("h").textContent = up ? "Create your account" : "Welcome back";
 $("p").textContent = up ? "Start clipping in a couple of minutes." : "Sign in to get back to your clips.";
 $("go").textContent = up ? "Create account" : "Sign in";
 $("gtext").textContent = up ? "Sign up with Google" : "Sign in with Google";
-$("namebox").hidden = !up; $("pwhint").hidden = !up; $("forgot").hidden = up;
+$("step1").textContent = up ? "Create your account" : "Sign in";
+if (up) $("step1p").textContent = "Name, email, password. That is the whole form.";
+$("namebox").hidden = !up;
+$("pwmeta").hidden = !up;
+$("forgot").hidden = up;
 $("password").autocomplete = up ? "new-password" : "current-password";
 $("password").placeholder = up ? "Choose a password" : "Your password";
+$("tab-login").href = withNext("/login");
+$("tab-signup").href = withNext("/signup");
+$(up ? "tab-signup" : "tab-login").setAttribute("aria-current", "page");
+const sw = $("switch");
+sw.href = withNext(up ? "/login" : "/signup");
+sw.innerHTML = up ? "<span>Already have an account?</span> Sign in"
+                  : "<span>New here?</span> Create an account";
+$("google").href = "/auth/google/start?next=" + encodeURIComponent(dest);
+$("ckback").href = withNext("/login");
+
+/* ---- show / hide password ---- */
 $("pwshow").addEventListener("click", () => {
-  const p = $("password"), on = p.type === "password";
-  p.type = on ? "text" : "password";
-  $("pwshow").setAttribute("aria-pressed", String(on));
-  $("pwshow").setAttribute("aria-label", on ? "Hide password" : "Show password");
+  const p = $("password"), show = p.type === "password";
+  p.type = show ? "text" : "password";
+  $("pwshow").setAttribute("aria-pressed", String(show));
+  $("pwshow").setAttribute("aria-label", show ? "Hide password" : "Show password");
   p.focus();
 });
-$("swap").innerHTML = up ? 'Already have an account? <a href="/login">Sign in</a>' : 'New to ClipVault Studio? <a href="/signup">Create an account</a>';
-$("google").href = "/auth/google/start?next=" + encodeURIComponent(dest);
+$("password").addEventListener("keyup", e => {
+  if (e.getModifierState) $("caps").hidden = !e.getModifierState("CapsLock");
+});
+
+/* ---- live password rule + strength (signup only) ---- */
+$("password").addEventListener("input", () => {
+  const v = $("password").value;
+  $("pwrule").classList.toggle("met", v.length >= 8);
+  let score = 0;
+  if (v.length >= 8) score++;
+  if (v.length >= 12) score++;
+  if (/[a-z]/.test(v) && /[A-Z]/.test(v)) score++;
+  if (/\d/.test(v) || /[^A-Za-z0-9]/.test(v)) score++;
+  $("meter").dataset.score = v ? Math.max(1, score) : 0;
+  clearFieldError("password", "pwerr");
+});
+
+/* ---- catch the email typos that strand confirmation links ---- */
+const COMMON = {"gmial.com":"gmail.com","gamil.com":"gmail.com","gmail.con":"gmail.com","gmail.co":"gmail.com",
+  "yahooo.com":"yahoo.com","yaho.com":"yahoo.com","hotmial.com":"hotmail.com","outlok.com":"outlook.com",
+  "icloud.con":"icloud.com","protonmial.com":"protonmail.com"};
+$("email").addEventListener("blur", () => {
+  const v = $("email").value.trim(), at = v.lastIndexOf("@"), box = $("typo");
+  box.hidden = true;
+  if (at < 1) return;
+  const fix = COMMON[v.slice(at + 1).toLowerCase()];
+  if (!fix) return;
+  const corrected = v.slice(0, at + 1) + fix;
+  box.innerHTML = "Did you mean ";
+  const b = document.createElement("button");
+  b.type = "button"; b.textContent = corrected;
+  b.addEventListener("click", () => { $("email").value = corrected; box.hidden = true; $("email").focus(); });
+  box.append(b, "? Confirmation links cannot reach a mistyped inbox.");
+  box.hidden = false;
+});
+$("email").addEventListener("input", () => clearFieldError("email", "emailerr"));
+
+function fieldError(inputId, errId, message) {
+  $(inputId).setAttribute("aria-invalid", "true");
+  $(errId).textContent = message;
+  $(errId).hidden = false;
+}
+function clearFieldError(inputId, errId) {
+  $(inputId).removeAttribute("aria-invalid");
+  $(errId).hidden = true;
+}
 const fail = m => { $("err").textContent = m; $("err").classList.add("on"); };
-const qs = new URLSearchParams(location.search);
+
 if (qs.get("error") === "google") fail("Google sign-in didn't finish. Try again, or use your email.");
 if (qs.get("verify_error")) fail(qs.get("verify_error"));
 if (qs.get("confirm")) fail("Confirm your email first. Sign in and we'll send you a new link.");
-if (qs.get("verified")) { const n = document.createElement("div"); n.className = "note"; n.textContent = "Email confirmed. Sign in to start clipping."; $("f").prepend(n); }
-const checkEmail = mail => { $("ckmail").textContent = mail || "your email"; $("formside").hidden = true; $("check").classList.add("on"); $("h").hidden = $("p").hidden = true; };
+if (qs.get("verified")) {
+  const n = document.createElement("div");
+  n.className = "note";
+  n.textContent = "Email confirmed. Sign in to start clipping.";
+  $("f").prepend(n);
+}
+
+/* ---- confirm-your-email state, with a straight line to the inbox ---- */
+const INBOXES = {"gmail.com":["Open Gmail","https://mail.google.com/"],
+  "googlemail.com":["Open Gmail","https://mail.google.com/"],
+  "outlook.com":["Open Outlook","https://outlook.live.com/mail/"],
+  "hotmail.com":["Open Outlook","https://outlook.live.com/mail/"],
+  "live.com":["Open Outlook","https://outlook.live.com/mail/"],
+  "yahoo.com":["Open Yahoo Mail","https://mail.yahoo.com/"],
+  "icloud.com":["Open iCloud Mail","https://www.icloud.com/mail"],
+  "proton.me":["Open Proton Mail","https://mail.proton.me/"],
+  "protonmail.com":["Open Proton Mail","https://mail.proton.me/"]};
+function checkEmail(mail) {
+  $("ckmail").textContent = mail || "your email";
+  const inbox = INBOXES[(mail || "").split("@")[1]?.toLowerCase()];
+  if (inbox) {
+    const a = $("openinbox");
+    a.textContent = inbox[0];
+    a.href = inbox[1];
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.hidden = false;
+  }
+  $("formside").hidden = true;
+  $("check").hidden = false;
+  $("check").querySelector("h1").setAttribute("tabindex", "-1");
+  $("check").querySelector("h1").focus({preventScroll: true});
+  window.scrollTo({top: 0});
+}
+
+/* ---- what this server offers: Google button, verification heads-up ---- */
 fetch("/api/public").then(r => r.json()).then(p => {
-  if (p.google) { $("google").hidden = false; $("or").hidden = false; }
+  if (p.google) $("googlewrap").hidden = false;
+  if (up && p.verify_email) $("headsup").hidden = false;
 }).catch(() => {});
+
 $("f").addEventListener("submit", async e => {
-  e.preventDefault(); $("err").classList.remove("on");
+  e.preventDefault();
+  $("err").classList.remove("on");
   const email = $("email").value.trim(), password = $("password").value;
-  if (!email || !password) return fail("Enter your email and password.");
-  $("go").disabled = true;
+  let firstBad = null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    fieldError("email", "emailerr", "That email does not look complete — check for a missing @ or ending.");
+    firstBad = $("email");
+  }
+  if (up && password.length < 8) {
+    fieldError("password", "pwerr", "Use at least 8 characters. A short phrase you remember beats symbols you forget.");
+    firstBad = firstBad || $("password");
+  } else if (!password) {
+    fieldError("password", "pwerr", "Enter your password.");
+    firstBad = firstBad || $("password");
+  }
+  if (firstBad) { firstBad.focus(); return; }
+
+  const go = $("go"), label = go.textContent;
+  go.disabled = true;
+  go.textContent = up ? "Creating your account…" : "Signing you in…";
   try {
-    const r = await fetch(up ? "/api/auth/signup" : "/api/auth/login", {method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({email, password, name:$("name").value.trim()})});
+    const r = await fetch(up ? "/api/auth/signup" : "/api/auth/login", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({email, password, name: $("name").value.trim()})
+    });
     const d = await r.json().catch(() => ({}));
     if (d.confirm) { checkEmail(d.email || email); return; }
     if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Something went wrong. Try again.");
     location.href = dest;
-  } catch (err) { fail(err.message); $("go").disabled = false; }
+  } catch (err) {
+    fail(err.message);
+    go.disabled = false;
+    go.textContent = label;
+  }
 });
 </script>
 </body>
