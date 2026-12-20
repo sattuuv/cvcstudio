@@ -31,9 +31,9 @@ button:focus-visible,a:focus-visible,.btn:focus-visible,label:focus-visible,[dat
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#E2D9D7;border-radius:999px;border:3px solid #fff}
 
 /* ---------- frame */
-.app{display:grid;grid-template-columns:240px minmax(0,1fr);height:100vh}
-.side{background:var(--frame);color:var(--frame-text);display:flex;flex-direction:column;height:100vh;padding:14px 10px 12px;min-width:0}
-.side-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 4px 22px 6px}
+.app{display:grid;grid-template-columns:252px minmax(0,1fr);height:100vh}
+.side{background:linear-gradient(180deg,#0A0F2E 0%,#0A0F2E 62%,#12081F 100%);color:var(--frame-text);display:flex;flex-direction:column;height:100vh;padding:16px 12px 12px;min-width:0;border-top:3px solid var(--brand)}
+.side-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 2px 18px 6px}
 .side-head .logo{height:36px;width:auto;display:block}
 .side-head .mark{display:none;width:34px;height:34px}
 .icon-btn{width:36px;height:36px;display:grid;place-items:center;border-radius:var(--r);border:0;background:transparent;color:var(--dim);cursor:pointer;flex:none}
@@ -41,16 +41,19 @@ button:focus-visible,a:focus-visible,.btn:focus-visible,label:focus-visible,[dat
 .icon-btn:active{background:var(--muted)}.side .icon-btn:active{background:var(--frame-2)}
 .nav{display:flex;flex-direction:column;gap:2px;overflow-y:auto;flex:1;min-height:0;scrollbar-width:none}
 .nav::-webkit-scrollbar{display:none}
-.nav h4{font-size:12px;font-weight:500;color:var(--frame-dim);padding:14px 10px 4px}
-.nav-item{display:flex;align-items:center;gap:10px;width:100%;min-height:34px;padding:0 10px;border-radius:7px;border:0;background:transparent;color:var(--frame-text);font-size:14px;font-weight:500;cursor:pointer;text-align:left}
+.nav h4{display:flex;align-items:center;gap:8px;font-size:10.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--frame-dim);padding:18px 10px 6px}
+.nav h4::after{content:"";flex:1;height:1px;background:var(--frame-line)}
+.nav h4:first-child{padding-top:2px}
+.nav-item{position:relative;display:flex;align-items:center;gap:10px;width:100%;min-height:38px;padding:0 10px 0 13px;border-radius:10px;border:0;background:transparent;color:var(--frame-text);font-size:14px;font-weight:500;cursor:pointer;text-align:left}
 .nav-item svg{width:17px;height:17px}
 .nav-item svg{color:var(--frame-dim)}
 .nav-item:active{background:var(--frame-2)}
-.nav-item.on{background:var(--brand);color:#FFFFFF;font-weight:600}
-.nav-item.on svg{color:var(--brand-ink)}
+.nav-item.on{background:rgba(255,255,255,.1);color:#FFFFFF;font-weight:600}
+.nav-item.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:3px;background:var(--brand)}
+.nav-item.on svg{color:#F2A0AE}
 .label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .count{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.1);color:var(--frame-text);white-space:nowrap}
-.nav-item.on .count{background:rgba(10,15,46,.14);color:var(--brand-ink)}
+.nav-item.on .count{background:rgba(200,16,46,.28);color:#FFD7DE}
 .avatar{width:26px;height:26px;border-radius:50%;background:rgba(200,16,46,.18);color:#F2A0AE;display:grid;place-items:center;font-size:11px;font-weight:700;flex:none;overflow:hidden}
 img.avatar{object-fit:cover;background:rgba(255,255,255,.08)}
 .tav{width:34px;height:34px;border-radius:50%;object-fit:cover;flex:none;background:var(--muted)}
@@ -61,8 +64,8 @@ img.avatar{object-fit:cover;background:rgba(255,255,255,.08)}
 .chprev span{font-size:12px;color:var(--faint)}
 .chprev.bad{background:#FDECEC;color:#A12A2A;font-size:13px}
 .chprev .sk{width:120px}
-.nav-item.on .avatar{background:var(--brand-ink);color:var(--brand)}
-.nav-item.on img.avatar{background:var(--brand-ink)}
+.nav-item.on .avatar{background:rgba(200,16,46,.32);color:#FFD7DE}
+.nav-item.on img.avatar{background:rgba(200,16,46,.32)}
 .live-dot{width:8px;height:8px;border-radius:50%;background:var(--live);animation:pulse 1.3s infinite;flex:none}
 .side-foot{display:flex;flex-direction:column;gap:2px;padding-top:12px;border-top:1px solid var(--frame-line)}
 .side-card{background:var(--frame-2);border-radius:var(--r);padding:12px 14px;margin-top:8px;font-size:12px;color:var(--frame-dim);display:flex;flex-direction:column;gap:7px}
@@ -201,7 +204,7 @@ main{background:var(--bg);margin:8px 8px 8px 0;border-radius:var(--r-lg);height:
 .avatar.ring{border:2px solid #E5323F;padding:1px;background-clip:content-box}
 img.avatar.ring{background:transparent}
 .sb-soft{margin-left:auto;font-size:11px;font-weight:600;color:var(--frame-dim,#9AA3C7);background:rgba(255,255,255,.08);padding:1px 7px;border-radius:5px;white-space:nowrap}
-.nav-item.on .sb-soft{background:rgba(10,15,46,.14);color:var(--brand-ink)}
+.nav-item.on .sb-soft{background:rgba(200,16,46,.28);color:#FFD7DE}
 .sb-dot{margin-left:auto;width:8px;height:8px;border-radius:50%;background:var(--brand);flex:none}.sb-dot.ok{background:#22C27A}
 .app.mini .sb-soft,.app.mini .sb-dot{display:none}
 .sb-tag{margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:#FF8A8A;background:rgba(229,50,63,.16);padding:1px 7px 1px 6px;border-radius:5px}
@@ -283,14 +286,22 @@ label.ck input{accent-color:var(--brand);margin:0}
 .empty b{display:block;color:var(--brand-ink);font-size:15px;font-weight:600}
 
 /* ---------- home hero + composer */
-.hero{position:relative;padding:32px 28px 34px;text-align:center}
-.hero .ga-bg{position:absolute;top:24px;bottom:-40px;left:0;width:100%;pointer-events:none;user-select:none;z-index:0;
-  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,black 14%,black 70%,transparent 100%);mask-image:linear-gradient(to bottom,transparent 0%,black 14%,black 70%,transparent 100%)}
+#heroSlot{max-width:1280px;margin:0 auto;padding:20px 32px 0}
+#heroSlot:empty{display:none;padding:0}
+.hero{position:relative;overflow:hidden;padding:30px 32px 32px;border-radius:20px;background:linear-gradient(115deg,#0A0F2E 55%,#1A0A2E 100%);color:#EEF1FB;text-align:left}
+.hero::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--brand)}
+.hero .ga-bg{position:absolute;inset:0;pointer-events:none;user-select:none;z-index:0;opacity:.8;
+  -webkit-mask-image:linear-gradient(to right,transparent 30%,black 85%);mask-image:linear-gradient(to right,transparent 30%,black 85%)}
 .hero>:not(.ga-bg){position:relative;z-index:2}
 #view{position:relative;z-index:1}
-.hero h2{font-size:clamp(21px,5.2vw,28px);font-weight:700;letter-spacing:-.03em;color:var(--brand-ink);line-height:1.2;text-wrap:balance}
-.hero>p{color:var(--dim);margin:8px auto 22px;max-width:520px;font-size:15px}
-.composer{max-width:880px;margin:0 auto;background:#fff;border:1px solid var(--line-2);border-radius:var(--r-lg);text-align:left;transition:background-color .15s ease,border-color .15s ease}
+.hero .hero-k{display:block;font-size:11px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#F2A0AE;margin-bottom:10px}
+.hero h2{font-size:clamp(24px,4.4vw,34px);font-weight:700;letter-spacing:-.03em;color:#fff;line-height:1.12;text-wrap:balance;max-width:640px}
+.hero>p{color:#B9C2E4;margin:10px 0 22px;max-width:560px;font-size:15px;line-height:1.55}
+.hero .hero-pills{justify-content:flex-start;margin:0 0 18px}
+.hero .upd-card{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18);color:#EEF1FB}
+.hero .upd-card:hover{border-color:#F2A0AE}
+.composer{max-width:880px;margin:0;background:#fff;border:1px solid var(--line-2);border-radius:var(--r-lg);text-align:left;transition:background-color .15s ease,border-color .15s ease}
+.hero .composer{border-color:transparent}
 .composer:has(#url:focus){border-color:#F2A0AE}
 .composer.compact{max-width:none;margin-bottom:28px;background:var(--muted)}
 .composer.over{background:var(--brand-soft);border-color:var(--brand)}
@@ -356,7 +367,7 @@ label.ck input{accent-color:var(--brand);margin:0}
 @keyframes spin{to{transform:rotate(360deg)}}
 .working{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--brand);background:rgba(200,16,46,.14);padding:2px 8px 2px 6px;border-radius:999px}
 .working i{width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .8s linear infinite}
-.nav-item.on .working{background:rgba(10,15,46,.14);color:var(--brand-ink)}
+.nav-item.on .working{background:rgba(200,16,46,.28);color:#FFD7DE}
 .app.mini .nav-item .working{display:none}
 
 /* custom dropdown: a dark panel, no border or shadow needed against the white */
@@ -434,6 +445,9 @@ img.av{object-fit:cover}
 @media (max-width:640px){.og{grid-template-columns:1fr}.nsteps{grid-template-columns:1fr}}
 
 /* ---------- home blocks */
+.home-k{display:block;font-size:11px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--brand);margin-bottom:5px}
+#ov .tiles .tile:first-child{border-top:3px solid var(--brand)}
+#ov .card{border-radius:16px}
 .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:16px}
 .tile{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;display:flex;flex-direction:column}
 .tile i{width:32px;height:32px;border-radius:var(--r-sm);background:var(--brand-soft);color:var(--brand-deep);display:grid;place-items:center;margin-bottom:14px}
@@ -1261,7 +1275,7 @@ input.cmp-q{width:220px;height:34px}
 .nav-item.sug .sug-add:hover{background:var(--brand);color:#FFFFFF}
 
 .nav-item:hover{background:var(--frame-2)}
-.nav-item.on:hover{background:#E5323F}
+.nav-item.on:hover{background:rgba(255,255,255,.14)}
 .icon-btn:hover{background:var(--muted);color:var(--text)}
 .side .icon-btn:hover{background:var(--frame-2);color:var(--frame-text)}
 .chip:hover{background:var(--muted);color:var(--text)}
@@ -1292,11 +1306,12 @@ dialog[open]{animation:fadein .16s ease}
   main{margin:0;border-radius:0;height:100vh}
   .icon-btn.menu{display:grid}
   .topbar{padding:10px 16px;min-height:52px}
-  .hero{padding:32px 16px 40px}
+  #heroSlot{padding:16px 16px 0}
+  .hero{padding:26px 22px 28px}
   .content{padding:20px 16px 56px}
   .editor{grid-template-columns:1fr;overflow:auto}.editor video{max-height:52vh}
 }
-@media (max-width:560px){.composer-bar .btn.primary{width:100%;height:42px}.topbar #actions .btn{height:34px;padding:0 10px;font-size:13px}.topbar h1{font-size:17px}.hero{padding:40px 14px 28px}.hero h2{font-size:26px}.hint{display:none}.tiles{gap:10px}.tile{padding:14px}.two{grid-template-columns:1fr}}
+@media (max-width:560px){.composer-bar .btn.primary{width:100%;height:42px}.topbar #actions .btn{height:34px;padding:0 10px;font-size:13px}.topbar h1{font-size:17px}.hero{padding:24px 18px 24px;border-radius:16px}.hero h2{font-size:26px}.hint{display:none}.tiles{gap:10px}.tile{padding:14px}.two{grid-template-columns:1fr}}
 /* ---------- guided tour: dims the page, cuts a soft-moving hole around what each step talks about */
 #tour{position:fixed;inset:0;z-index:200}
 .tr-block{position:absolute;inset:0}
@@ -1337,7 +1352,8 @@ dialog[open]{animation:fadein .16s ease}
   .hero h2{font-size:22px}
   .pick-menu{max-width:calc(100vw - 48px)}
   .content{padding:18px 14px 64px}
-  .hero{padding:26px 14px 30px}.hero>p{font-size:14px;margin-bottom:16px}
+  #heroSlot{padding:14px 14px 0}
+  .hero{padding:22px 18px 24px}.hero>p{font-size:14px;margin-bottom:16px}
   .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .jt{gap:10px;align-items:flex-start}.jthumb{width:76px;border-radius:8px}.jthumb .du{font-size:10px;right:4px;bottom:4px}
   .job-head h3{font-size:14px}.job-head .sub{font-size:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -2398,7 +2414,7 @@ textarea.cpg-in{height:auto;padding:8px 12px;resize:vertical}.cpg-in:focus{borde
 @keyframes ltin{from{opacity:0;transform:translateX(-6px)}}
 @media (max-width:860px){.live-tip{display:none}}
 .nav-item.stu-nav .stu-ic{width:18px;height:18px;color:var(--brand);overflow:visible}
-.nav-item.stu-nav.on .stu-ic{color:var(--brand-ink)}
+.nav-item.stu-nav.on .stu-ic{color:#F2A0AE}
 .stu-ic .stu-clap{transform-box:fill-box;transform-origin:0% 100%;animation:stuClap 3.4s cubic-bezier(.5,0,.3,1) infinite}
 .stu-ic .stu-spark{transform-box:fill-box;transform-origin:50% 50%;opacity:0;animation:stuSpark 3.4s ease-out infinite}
 @keyframes stuClap{0%,58%,100%{transform:rotate(0)}66%{transform:rotate(-24deg)}72%{transform:rotate(-24deg)}76%{transform:rotate(2deg)}80%{transform:rotate(0)}}
@@ -2409,7 +2425,7 @@ textarea.cpg-in{height:auto;padding:8px 12px;resize:vertical}.cpg-in:focus{borde
 .cd-stu .stu-ic{width:16px;height:16px;flex:none;color:var(--brand);--stu-cut:#fff;overflow:visible}
 .stu-in small .stu-ic{width:12px;height:12px;flex:none;color:var(--brand);--stu-cut:#fff}.stu-it.on .stu-in small .stu-ic{--stu-cut:var(--brand-soft)}
 .cd-foot .cd-stu .stu-ic{width:16px;height:16px}.ce3-stu b{flex:1;min-width:0;font-size:13px;font-weight:600;color:var(--text)}.ce3-stu .btn{flex:none}
-@media (min-width:901px){.app.mini.studio{grid-template-columns:0px minmax(0,1fr)}.app.mini .nav-item.on .stu-ic{color:var(--brand-ink)}}
+@media (min-width:901px){.app.mini.studio{grid-template-columns:0px minmax(0,1fr)}.app.mini .nav-item.on .stu-ic{color:#F2A0AE}}
 .app.studio{grid-template-columns:0px minmax(0,1fr)}
 .app.studio .side{transform:translateX(-105%);opacity:0;pointer-events:none;overflow:hidden}
 .app.studio main{margin:8px}
@@ -3302,22 +3318,29 @@ function moveInd() {
   requestAnimationFrame(() => { ind.style.width = w + "px"; ind.style.transform = `translateX(${x}px)`; });
   lastInd = {x, w};
 }
-function drawShell() {  const nav = (v, icon, label, extra = "") => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="go" data-v="${esc(v)}" title="${esc(label)}">${icon}<span class="label">${esc(label)}</span>${extra}</button>`;
-  put($("#nav"), nav("overview", navIc("home", "overview"), "Home") +
-    nav("library", navIc("film", "library"), "All videos", (() => {
-      // anything of yours still moving: a video being made, a stream being recorded, or a clip being made again
-      const making = S.jobs.filter(j => ["queued", "running"].includes(j.status)).length,
-            rec = S.jobs.filter(j => j.status === "live").length,
-            redo = S.jobs.filter(j => !["queued", "running", "live"].includes(j.status) && j.clips.some(c => c.status === "queued" || c.status === "rendering")).length,
-            w = making + rec + redo;
-      const tip = [making && `${making} video${making > 1 ? "s" : ""} being made`, rec && `${rec} stream${rec > 1 ? "s" : ""} recording`,
+function drawShell() {
+  const nav = (v, icon, label, extra = "") => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="go" data-v="${esc(v)}" title="${esc(label)}">${icon}<span class="label">${esc(label)}</span>${extra}</button>`;
+  const group = label => `<h4><span>${esc(label)}</span></h4>`;
+  // anything of yours still moving: a video being made, a stream being recorded, or a clip being made again
+  const making = S.jobs.filter(j => ["queued", "running"].includes(j.status)).length,
+        rec = S.jobs.filter(j => j.status === "live").length,
+        redo = S.jobs.filter(j => !["queued", "running", "live"].includes(j.status) && j.clips.some(c => c.status === "queued" || c.status === "rendering")).length,
+        working = making + rec + redo;
+  const workTip = [making && `${making} video${making > 1 ? "s" : ""} being made`, rec && `${rec} stream${rec > 1 ? "s" : ""} recording`,
                    redo && `clips being made again in ${redo} video${redo > 1 ? "s" : ""}`].filter(Boolean).join(", ");
-      return w ? `<span class="working" title="${tip}"><i></i>${w} working</span>` : S.jobs.length ? `<span class="count">${S.jobs.length}</span>` : ""; })()) +
-    nav("discover", navIc("radio", "discover"), "Streamers", S.creators.length ? `<span class="count" title="Your streamers">${S.creators.length}</span>` : "") +
+  const workBadge = working ? `<span class="working" title="${workTip}"><i></i>${working} working</span>`
+    : S.jobs.length ? `<span class="count">${S.jobs.length}</span>` : "";
+  // The sidebar reads top to bottom the way the work flows: what pays first,
+  // then where clips come from and where they are finished, then posting.
+  put($("#nav"), nav("overview", navIc("home", "overview"), "Home") +
+    group("Earn") +
     nav("campaigns", navIc("money", "campaigns"), "Campaigns", S.mc.list.length ? `<span class="count" title="Your campaigns">${S.mc.list.length}</span>` : "") +
+    group("Make clips") +
+    nav("discover", navIc("radio", "discover"), "Streamers", S.creators.length ? `<span class="count" title="Your streamers">${S.creators.length}</span>` : "") +
+    nav("library", navIc("film", "library"), "All videos", workBadge) +
     nav("studio", STU_IC, "Studio").replace('class="nav-item ', 'class="nav-item stu-nav ') +
-    (postSoon() ? "" : nav("schedule", navIc("cal", "schedule"), "Schedule", schDot())) +
-    `<h4><span>Your streamers</span></h4>` +
+    (postSoon() ? "" : group("Publish") + nav("schedule", navIc("cal", "schedule"), "Schedule", schDot())) +
+    group("Your streamers") +
     [...S.creators].sort((a, b) => (!!b.live_job - !!a.live_job) || (!!liveOn(b).length - !!liveOn(a).length)).map(c => nav("c:" + c.id, cav(c), c.name,
       c.live_job ? `<span class="sb-tag rec" title="Recording now"><i></i>Rec</span>`
         : liveOn(c).length ? `<span class="sb-tag" title="Live on ${esc(liveOn(c).map(([k]) => PLAT[k].name).join(" and "))}"><i></i>Live</span>` : "")).join("") +
@@ -3717,7 +3740,7 @@ async function loadHomeLive() {
 }
 function drawHomeLive() {
   const box = $("#homeLive"); if (!box) return;
-  const head = `<section class="hl"><div class="dz-head"><div><h3>Live campaigns</h3>
+  const head = `<section class="hl"><div class="dz-head"><div><span class="home-k">Earn first</span><h3>Live campaigns</h3>
       <p>ClipVault campaigns paying now, in USD per 1,000 verified views.</p></div>
       <button class="btn sm" data-act="go" data-v="campaigns">All campaigns ${ic("arrowr")}</button></div>`;
   if (S.cv.rows === null) return put(box, head + dzSk(4, "cp-grid cp-home") + `</section>`);
@@ -3994,7 +4017,7 @@ function drawRising() {
   const box = $("#homeRise"); if (!box) return;
   if (!riseOn()) return put(box, "");
   const r = S.rise, vs = Array.isArray(r?.videos) ? r.videos.slice(0, 8) : [];
-  put(box, `<section class="hl"><div class="dz-head"><div><h3>Rising now</h3><p>Your streamers' newest videos, fastest-growing first.</p></div></div>
+  put(box, `<section class="hl"><div class="dz-head"><div><span class="home-k">Clip next</span><h3>Rising now</h3><p>Your streamers' newest videos, fastest-growing first.</p></div></div>
     ${!r ? dzSk(4, "lc-grid") : r.err ? `<div class="dz-empty">${esc(r.err)}</div>`
       : !vs.length ? `<div class="dz-empty">No new videos from your streamers in the last two weeks.</div>` : `<div class="lc-grid">${vs.map(riseCard).join("")}</div>`}
     ${r?.failed?.length ? `<p class="sub" style="margin-top:8px">Couldn't read ${esc(r.failed.join(", "))} from YouTube just now.</p>` : ""}</section>`);
@@ -4003,7 +4026,7 @@ function drawHomeCamps() {
   const box = $("#homeCamps"); if (!box) return;
   const rows = S.cp.rows;
   if (!rows && S.cp.err) return put(box, "");
-  put(box, `<section class="hl"><div class="dz-head"><div><h3>Campaigns paying now</h3><p>Paid per view.</p></div>
+  put(box, `<section class="hl"><div class="dz-head"><div><span class="home-k">More ways to earn</span><h3>Campaigns paying now</h3><p>Paid per view.</p></div>
       <button class="btn sm" data-act="go" data-v="campaigns">${rows ? `All ${rows.length} campaigns` : "All campaigns"} ${ic("arrowr")}</button></div>
     ${rows ? `<div class="cp-grid cp-home">${rows.slice(0, 4).map(r => cpCard(r)).join("")}</div>` : dzSk(4, "cp-grid cp-home")}</section>`);
 }
@@ -4094,9 +4117,11 @@ function go(v, tab, fromHistory) {
   $("#app").classList.remove("open");
   const view = $("#view");
   if (window._gaStop) { window._gaStop(); window._gaStop = null; }
-  $("#heroSlot").innerHTML = v === "overview" ? `<section class="hero"><div class="ga-bg" id="appAscii" aria-hidden="true"></div>${updCard()}<h2>What do you want to clip today?</h2>
-      <p>Paste a link or drop in videos. You get captioned shorts back.</p><div id="add"></div></section>` : "";
-  if (v === "overview") { view.innerHTML = `<div id="homeRise"></div><div id="homeLive"></div><div id="homeCamps"></div><div id="ov"></div>`; loadRising(); drawHomeLive(); loadHomeLive(); drawHomeCamps(); if (!S.cp.rows || Date.now() - (S.cp.at || 0) > 600000) loadCampaigns(); }
+  $("#heroSlot").innerHTML = v === "overview" ? `<section class="hero"><div class="ga-bg" id="appAscii" aria-hidden="true"></div>${updCard()}<span class="hero-k">Start here</span><h2>Make the clip. Then make it pay.</h2>
+      <p>Paste a link or drop in videos — captioned shorts come back ready to post, and the campaigns below pay per view.</p><div id="add"></div></section>` : "";
+  // Home order: start a clip (hero), what pays now, what to clip next,
+  // more campaigns, then your own numbers and queues in #ov.
+  if (v === "overview") { view.innerHTML = `<div id="homeLive"></div><div id="homeRise"></div><div id="homeCamps"></div><div id="ov"></div>`; loadRising(); drawHomeLive(); loadHomeLive(); drawHomeCamps(); if (!S.cp.rows || Date.now() - (S.cp.at || 0) > 600000) loadCampaigns(); }
   else if (v === "library") view.innerHTML = `<div id="add"></div><div id="jobs"></div>`;
   else if (v === "settings") view.innerHTML = `<div id="sform"></div>`;
   else if (v === "usage") { view.innerHTML = `<div id="aikey"></div><div id="usage"></div>`; drawAiKey(); loadUsage(); }
@@ -5715,31 +5740,35 @@ function drawOverview() {
   const state = r => r.state === "recording" ? `<span class="pill live"><span class="dot"></span>Recording</span>` : r.state === "waiting" ? `<span class="pill warn">Waiting for live</span>` : `<span class="pill">Idle</span>`;
   const pst = p => p.status === "posted" ? `<span class="pill ok">Posted</span>` : p.status === "failed" ? `<span class="pill bad">Failed</span>` : p.status === "posting" ? `<span class="pill warn">Posting now</span>` : `<span class="pill warn">${clock(p.due_at)}</span>`;
   const steps = nextSteps(o);
-  put(box, `<div class="tiles">
+  const failed = sum("failed");
+  // What needs a person comes first (setup steps, posts waiting or failed),
+  // then who it belongs to, and the 14-day picture last.
+  const stepsCard = steps.length ? `<div class="card"><div class="card-head"><div><span class="home-k">Get set up</span><h2>Next steps</h2></div></div>
+      <div class="steps across">${steps.map((x, i) => `<button class="step" data-act="step" data-to="${esc(x[2])}"><span class="n">${i + 1}</span><span><b>${esc(x[0])}</b><span class="d">${esc(x[1])}</span></span>${ic("arrowr")}</button>`).join("")}</div></div>` : "";
+  const tiles = `<div class="tiles">
+      <div class="tile"><i>${ic(failed ? "warn" : "clock")}</i><b>${sum("queued")}</b><span>Waiting to post${failed ? ` · <span style="color:var(--bad)">${failed} failed</span>` : ""}</span></div>
       <div class="tile"><i>${ic("radio")}</i><b>${o.recording}</b><span>Recording now</span></div>
       <div class="tile"><i>${ic("scissors")}</i><b>${sum("clips_today")}</b><span>Clips today</span></div>
-      <div class="tile"><i>${ic("send")}</i><b>${sum("posted_today")}</b><span>Posted today</span></div>
-      <div class="tile"><i>${ic(sum("failed") ? "warn" : "clock")}</i><b>${sum("queued")}</b><span>Waiting to post${sum("failed") ? ` · <span style="color:var(--bad)">${sum("failed")} failed</span>` : ""}</span></div></div>
-    <div class="home-grid">
-      <div class="card"><div class="card-head"><div><h2>Activity</h2><p class="sub">Last 14 days</p></div>
+      <div class="tile"><i>${ic("send")}</i><b>${sum("posted_today")}</b><span>Posted today</span></div></div>`;
+  const queueCard = `<div class="card"${postSoon() ? " hidden" : ""}><div class="card-head"><div><span class="home-k">Needs you</span><h2>Post queue</h2><p class="sub">${o.paused ? "Paused. Recording and clipping carry on; nothing is posted." : "Queued clips go out at their scheduled time."}</p></div>
+        <button class="btn ${o.paused ? "primary" : ""}" data-act="pause">${ic(o.paused ? "play" : "pause")}${o.paused ? "Resume posting" : "Pause all posting"}</button></div>
+      ${o.posts.length ? `<div class="scroll"><table class="stack"><tr><th>When</th><th>Clip</th><th>Streamer</th><th>Account</th><th class="num">Views</th><th></th></tr>
+      ${o.posts.map(p => `<tr><td data-l="Status">${pst(p)}</td><td data-l="Clip" class="c-main">${p.url ? `<a class="lnk" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>` : esc(p.title)}${p.error ? `<div class="err" style="margin:2px 0 0">${esc(p.error)}</div>` : ""}</td><td data-l="Creator">${esc(p.creator_name || "None")}</td><td data-l="Account">${esc(p.account_name)}</td><td data-l="Views" class="num">${p.views ?? "–"}</td>
+        <td class="c-act" style="text-align:right">${p.status === "scheduled" ? `<button class="btn sm" data-act="pcancel" data-id="${p.id}">Cancel</button>` : p.status === "failed" ? `<button class="btn sm" data-act="pretry" data-id="${p.id}">Retry</button>` : ""}</td></tr>`).join("")}</table></div>`
+      : `<p class="help">Nothing queued or posted yet.</p>`}</div>`;
+  const streamersCard = `<div class="card"><div class="card-head"><div><span class="home-k">Your roster</span><h2>Streamers</h2></div></div>
+      ${o.creators.length ? `<div class="scroll"><table><tr><th>Streamer</th><th>Status</th><th>Auto-post</th><th class="num">Clips today</th><th class="num">Posted today</th><th class="num">Waiting</th><th class="num">Failed</th><th class="num">Views</th><th class="num">Est. $</th></tr>
+      ${o.creators.map(r => `<tr><td><a class="lnk" href="#" data-act="go" data-v="c:${esc(r.id)}">${esc(r.name)}</a></td><td>${state(r)}</td><td>${r.autopost ? `<span class="pill ok">On</span>` : `<span class="pill">Off</span>`}</td><td class="num">${r.clips_today} <span class="sub">/ ${r.clips_total}</span></td><td class="num">${r.posted_today} <span class="sub">/ ${r.posted_total}</span></td><td class="num">${r.queued}</td><td class="num">${r.failed}</td><td class="num">${r.views.toLocaleString()}</td><td class="num">${r.earnings.toFixed(2)}</td></tr>`).join("")}</table></div>`
+      : `<div class="empty"><img src="/brand/favicon.svg" alt=""><b>No streamers yet</b>Add one to give each streamer their own workspace.</div>`}</div>`;
+  const activityCard = `<div class="home-grid">
+      <div class="card"><div class="card-head"><div><span class="home-k">Last 14 days</span><h2>Activity</h2></div>
           <div class="kpis"><div class="kpi"><b>${d14("clips")}</b><span>Clips made</span></div><div class="kpi"><b>${d14("posted")}</b><span>Posted</span></div>
             <div class="kpi"><b>${sum("views").toLocaleString()}</b><span>Views</span></div><div class="kpi"><b>$${sum("earnings").toFixed(2)}</b><span>Est. earnings</span></div></div></div>
         <div class="legend"><span><i style="background:var(--brand)"></i>Clips made</span><span><i style="background:var(--brand-ink)"></i>Posted</span></div>
         ${barChart(o.daily || [])}</div>
       ${aiCard()}
-    </div>
-    ${steps.length ? `<div class="card"><div class="card-head"><div><h2>Next steps</h2></div></div>
-      <div class="steps across">${steps.map((x, i) => `<button class="step" data-act="step" data-to="${esc(x[2])}"><span class="n">${i + 1}</span><span><b>${esc(x[0])}</b><span class="d">${esc(x[1])}</span></span>${ic("arrowr")}</button>`).join("")}</div></div>` : ""}
-    <div class="card"><div class="card-head"><div><h2>Streamers</h2></div></div>
-      ${o.creators.length ? `<div class="scroll"><table><tr><th>Streamer</th><th>Status</th><th>Auto-post</th><th class="num">Clips today</th><th class="num">Posted today</th><th class="num">Waiting</th><th class="num">Failed</th><th class="num">Views</th><th class="num">Est. $</th></tr>
-      ${o.creators.map(r => `<tr><td><a class="lnk" href="#" data-act="go" data-v="c:${esc(r.id)}">${esc(r.name)}</a></td><td>${state(r)}</td><td>${r.autopost ? `<span class="pill ok">On</span>` : `<span class="pill">Off</span>`}</td><td class="num">${r.clips_today} <span class="sub">/ ${r.clips_total}</span></td><td class="num">${r.posted_today} <span class="sub">/ ${r.posted_total}</span></td><td class="num">${r.queued}</td><td class="num">${r.failed}</td><td class="num">${r.views.toLocaleString()}</td><td class="num">${r.earnings.toFixed(2)}</td></tr>`).join("")}</table></div>`
-      : `<div class="empty"><img src="/brand/favicon.svg" alt=""><b>No streamers yet</b>Add one to give each streamer their own workspace.</div>`}</div>
-    <div class="card"${postSoon() ? " hidden" : ""}><div class="card-head"><div><h2>Post queue</h2><p class="sub">${o.paused ? "Paused. Recording and clipping carry on; nothing is posted." : "Queued clips go out at their scheduled time."}</p></div>
-        <button class="btn ${o.paused ? "primary" : ""}" data-act="pause">${ic(o.paused ? "play" : "pause")}${o.paused ? "Resume posting" : "Pause all posting"}</button></div>
-      ${o.posts.length ? `<div class="scroll"><table class="stack"><tr><th>When</th><th>Clip</th><th>Streamer</th><th>Account</th><th class="num">Views</th><th></th></tr>
-      ${o.posts.map(p => `<tr><td data-l="Status">${pst(p)}</td><td data-l="Clip" class="c-main">${p.url ? `<a class="lnk" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>` : esc(p.title)}${p.error ? `<div class="err" style="margin:2px 0 0">${esc(p.error)}</div>` : ""}</td><td data-l="Creator">${esc(p.creator_name || "None")}</td><td data-l="Account">${esc(p.account_name)}</td><td data-l="Views" class="num">${p.views ?? "–"}</td>
-        <td class="c-act" style="text-align:right">${p.status === "scheduled" ? `<button class="btn sm" data-act="pcancel" data-id="${p.id}">Cancel</button>` : p.status === "failed" ? `<button class="btn sm" data-act="pretry" data-id="${p.id}">Retry</button>` : ""}</td></tr>`).join("")}</table></div>`
-      : `<p class="help">Nothing queued or posted yet.</p>`}</div>`);
+    </div>`;
+  put(box, stepsCard + tiles + queueCard + streamersCard + activityCard);
 }
 
 /* ============================================================ Schedule
