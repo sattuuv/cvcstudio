@@ -5,7 +5,7 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 ## Frontend — web/
 
 1. [x] web/landing.html — rewritten 2026-12-20 (branch rewrite/2026-12-20-landing)
-2. [ ] web/auth.html
+2. [x] web/auth.html — rewritten 2026-12-20 (branch rewrite/2026-12-20-auth)
 3. [ ] web/legal.html
 4. [ ] web/reset.html
 5. [ ] web/admin.html
@@ -73,4 +73,11 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 - Value added: (1) honest "No watermark / No credits / No expiry / No locked editor" strip right under the hero; (2) "The AI suggests. You stay the editor." section setting honest expectations (scores = shortlist, every clip fixable, nothing auto-posts).
 - Also: skip link, ARIA tabs with arrow keys, reduced-motion support, demo videos play only when visible, reveal-animation safety net so content is never hidden.
 - Verified: headless-Chrome screenshots desktop 1280px + mobile 390px; anchors/routes diffed against the original.
-- PR: NOT opened 2026-12-20 — GitHub write calls (create_branch, push-files) repeatedly died mid-call in the detached nightly run (service restarted; branch verified absent after each attempt, nothing pushed). Rewritten landing.html + this plan are in the local working copy; push branch `rewrite/2026-12-20-landing` + open PR once write approval is available, then add the PR link here. Next module after that: web/auth.html.
+- PR: https://github.com/sattuuv/cvcstudio/pull/1 — opened and merged 2026-12-20 (the nightly run's write calls died mid-call; the push + PR were completed later that morning).
+
+### 2026-12-20 — web/auth.html (1 PM session, Satyendra-authorized)
+- Fresh implementation (14,211 → ~27.5 KB; the growth is the new guide column and confirm-state steps), same routes/forms/API contracts (`/login`, `/signup`, `/reset`, `/terms`, `/privacy`, `/auth/google/start?next=`, `GET /api/public`, `POST /api/auth/login|signup` with `{email,password,name}`, `confirm`/`detail` handling, `?error=google`/`verify_error`/`confirm`/`verified`, sanitised `next` → `/app`), navy #0A0F2E / red #C8102E theme. LICENSE/NOTICE untouched.
+- UI reshuffle (Satyendra's 2026-12-20 rule): form moved to the LEFT column with Sign in / Create account tabs at the top of the card; account-switch pill moved to the top bar (was a bottom-centre link); Google button moved below the email form; "Forgot password?" moved under the password field; the old left navy checklist panel became a right-hand numbered "what happens next" timeline with no-watermark/no-credits/open-source chips and a caption-styles card (Clean/Hype/Bounce posters).
+- Research: email verification is where signup dies — in Frontegg's 2025 survey of 439 SaaS users, 48% had abandoned a signup for being too slow and 36% gave up at the email-verification stage; 58% had refused a login that felt sketchy (https://frontegg.com/guides/saas-user-signup-expectations). Opus Clip's own help centre needs a whole "I can't login with my email" troubleshooting page (spam folder, wrong address, resend) because its email-code login strands people (https://help.opus.pro/docs/article/9545456-i-can-t-login-with-my-email). Password creation friction: NN/g — show the rules upfront, allow unmasking, show a strength meter (https://www.nngroup.com/articles/password-creation/).
+- Value added: (1) no verification dead-end — when the server says `verify_email` (already in `/api/public`, previously ignored), signup warns upfront to use an inbox they can open now; the confirm screen is now numbered next steps with a direct "Open Gmail/Outlook/Yahoo/…" button for known domains, wrong-email recovery, and resend guidance; email-typo catcher (gmial.com → gmail.com) before submit. (2) password help — the single 8-character rule shown live with a tick + strength meter, Caps Lock warning, field-level inline errors instead of one generic banner. Mode tabs/switch now preserve a safe `next` destination.
+- Verified: headless-Chrome screenshots desktop 1280px (signup, filled state) + mobile 390px (login) against a mock `/api/public` (google + verify_email on); mock submit POSTed the exact contract body and landed on the confirm state with the Open Gmail button; routes diffed against the original; JS syntax checked.
