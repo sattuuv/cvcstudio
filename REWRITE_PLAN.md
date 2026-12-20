@@ -9,7 +9,7 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 3. [x] web/legal.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-legal)
 4. [x] web/reset.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-reset)
 5. [x] web/admin.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-admin)
-6. [ ] web/index.html (in sections)
+6. [~] web/index.html (in sections) — section 1 shell/sidebar/home done 2026-12-21
 
 ## Backend — studio/ (smallest to largest)
 
@@ -98,3 +98,6 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 
 ### 2026-12-21 — web/admin.html (continuous night session)
 - Fresh implementation, API contracts verified identical (all /api/* paths diffed), navy/red, UI reshuffled. Research: admin panels fail on buried actions, unclear statuses, weak search/filter (sources in session report). Screenshots: your_files/2026-12-21-admin-desktop.png, -mobile.png.
+
+### 2026-12-21 — web/index.html section 1 (shell/sidebar/home)
+- Section map in INDEX_MAP.md. Shell+sidebar+Home rewritten original code, UI reshuffled, API paths verified identical set, screenshots your_files/2026-12-21-index-home-desktop.png, -mobile.png.
