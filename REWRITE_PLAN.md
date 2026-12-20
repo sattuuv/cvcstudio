@@ -8,7 +8,7 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 2. [x] web/auth.html — rewritten 2026-12-20 (branch rewrite/2026-12-20-auth)
 3. [x] web/legal.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-legal)
 4. [x] web/reset.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-reset)
-5. [ ] web/admin.html
+5. [x] web/admin.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-admin)
 6. [ ] web/index.html (in sections)
 
 ## Backend — studio/ (smallest to largest)
@@ -95,3 +95,6 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 - Research: password recovery high abandonment (~75% drop-out, Spool analysis via https://webdesignuiux.com/password-reset-ux/ , https://www.originux.com/resources/blog/password-reset-flow-design-best-practices-mistakes/); NIST SP 800-63B length over composition, allow paste, show toggle.
 - Value: sent-state checklist with typed email, 1h expiry, resend 60s cooldown, wrong-email fix, expired-token escape; show/hide toggles, live length meter, match feedback.
 - Screenshots: your_files/2026-12-21-reset-desktop.png, -mobile.png.
+
+### 2026-12-21 — web/admin.html (continuous night session)
+- Fresh implementation, API contracts verified identical (all /api/* paths diffed), navy/red, UI reshuffled. Research: admin panels fail on buried actions, unclear statuses, weak search/filter (sources in session report). Screenshots: your_files/2026-12-21-admin-desktop.png, -mobile.png.
