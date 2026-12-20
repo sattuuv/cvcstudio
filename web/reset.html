@@ -8,129 +8,326 @@
 <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
-:root{--brand:#C8102E;--brand-hi:#E5323F;--ink:#0A0F2E;--soft:#DCE6FF;--line-b:#B9C9F5;--deep:#8F0B21;
-  --frame:#0A0F2E;--frame-2:#141B45;--frame-text:#EEF1FB;--frame-dim:#9AA3C7;
-  --muted:#F7F8FC;--line:#E3E7F2;--line-2:#CBD3EA;--text:#0A0F2E;--dim:#4A5170;--faint:#7C84A6;--bad:#D3343F;--bad-soft:#FDECEE;
-  --r-lg:16px;--r:12px;--r-sm:8px;color-scheme:light}
+:root{
+  --navy:#0A0F2E; --navy-2:#141B45; --red:#C8102E; --red-hi:#E5323F; --red-deep:#8F0B21;
+  --paper:#F7F8FC; --line:#E3E7F2; --line-2:#CBD3EA; --dim:#4A5170; --faint:#7C84A6;
+  --bad:#B4232E; --bad-soft:#FDECEE; --ok:#11705F; --ok-soft:#E6F5F0;
+  color-scheme:light;
+}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-html{scroll-behavior:smooth}
-body{margin:0;background:#fff;color:var(--text);font:16px/1.55 "Geist","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-h1,h2,h3,p{margin:0}
+body{margin:0;background:var(--paper);color:var(--navy);
+  font:16px/1.55 "Geist","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;
+  min-height:100vh;display:flex;flex-direction:column}
+h1,h2,p,ol,ul{margin:0}
 a{color:inherit}
-svg{width:18px;height:18px;flex:none;fill:currentColor}
-:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 20px;border-radius:var(--r);border:1px solid var(--line-2);background:#fff;color:var(--text);
-  font:inherit;font-weight:600;font-size:15px;cursor:pointer;text-decoration:none;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
-.btn:hover{background:var(--muted);border-color:#C3CBE6}
-.btn.primary{background:var(--brand);border-color:var(--brand);color:var(--ink)}
-.btn.primary:hover{background:var(--brand-hi);border-color:var(--brand-hi)}
-.btn.dark{background:var(--ink);border-color:var(--ink);color:#fff}.btn.dark:hover{background:#1C2560;border-color:#1C2560}
-.btn.sm{height:38px;padding:0 14px;font-size:14px}
-.btn.lg{height:52px;padding:0 26px;font-size:16px}
-.btn:disabled{opacity:.5;cursor:default}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.skip{position:absolute;left:-999px;top:0;background:var(--navy);color:#fff;padding:10px 16px;z-index:5}
+.skip:focus{left:0}
 
-body{min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);background:var(--frame)}
-.side{color:var(--frame-text);padding:40px 48px;display:flex;flex-direction:column;justify-content:space-between;min-height:100vh}
-.side img{height:38px}
-.side h1{font-size:clamp(30px,3.2vw,42px);line-height:1.1;letter-spacing:-.03em;font-weight:700;color:#fff;max-width:440px}
-.side h1 em{font-style:normal;color:var(--brand)}
-.side ul{list-style:none;padding:0;margin:28px 0 0;display:flex;flex-direction:column;gap:14px;color:var(--frame-dim);font-size:16px}
-.side li{display:flex;gap:12px;align-items:flex-start}.side li svg{color:var(--brand);margin-top:3px}
-.side small{color:var(--frame-dim);font-size:13px}
-.main{background:#fff;margin:8px 8px 8px 0;border-radius:var(--r-lg);display:grid;place-items:center;padding:32px 20px}
-.card{width:100%;max-width:400px}
-.card h2{font-size:28px;font-weight:700;letter-spacing:-.03em;color:var(--ink)}
-.card>p{color:var(--dim);margin:8px 0 26px}
-form{display:flex;flex-direction:column;gap:16px}
+/* top bar: logo left, sign-in escape hatch right (was a link under the form) */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:14px clamp(16px,4vw,44px);background:#fff;border-bottom:1px solid var(--line)}
+.topbar .logo img{height:36px;display:block}
+.back{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:999px;
+  border:1.5px solid var(--navy);font-weight:600;font-size:14px;text-decoration:none;white-space:nowrap;
+  transition:background-color .15s ease,color .15s ease}
+.back:hover{background:var(--navy);color:#fff}
+.back span{color:var(--faint);font-weight:500}
+.back:hover span{color:#C9D2F2}
+
+/* centred column: card first, guidance strip below it (was a side panel) */
+.wrap{flex:1;width:100%;max-width:560px;margin:0 auto;
+  padding:clamp(24px,5vh,52px) clamp(16px,4vw,24px) 40px}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.card{background:#fff;border:1px solid var(--line);border-radius:20px;
+  padding:clamp(22px,4vw,38px);animation:rise .45s ease both}
+
+/* progress steps across the top of the card */
+.steps{display:flex;gap:6px;list-style:none;padding:0;margin-bottom:28px}
+.steps li{flex:1;font-size:12px;font-weight:600;color:var(--faint);
+  border-top:3px solid var(--line);padding-top:8px}
+.steps li b{display:block;font-size:13px;color:inherit}
+.steps li.on{border-top-color:var(--red);color:var(--red-deep)}
+.steps li.done{border-top-color:var(--navy);color:var(--navy)}
+
+.eyebrow{font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--red)}
+h1{font-size:clamp(26px,4vw,32px);line-height:1.15;letter-spacing:-.03em;font-weight:800;margin-top:8px}
+.lede{color:var(--dim);margin-top:10px}
+
+form{display:flex;flex-direction:column;gap:16px;margin-top:24px}
 label{display:flex;flex-direction:column;gap:7px;font-size:13px;font-weight:600;color:var(--dim)}
-input{height:46px;padding:0 14px;border-radius:var(--r-sm);border:1px solid var(--line-2);background:#fff;font:inherit;color:var(--text);outline:none;transition:border-color .15s ease,background-color .15s ease}
-input:hover{border-color:#C3CBE6}input:focus{border-color:var(--brand);background:#fff}
-input:focus-visible{outline:none}
+input{height:48px;padding:0 14px;border-radius:10px;border:1px solid var(--line-2);background:#fff;
+  font:inherit;color:var(--navy);width:100%;
+  transition:border-color .15s ease}
+input:hover{border-color:#AEBBDE}
+input:focus{border-color:var(--red);outline:none}
 input::placeholder{color:var(--faint)}
-.btn{width:100%;height:48px}
-.or{display:flex;align-items:center;gap:14px;color:var(--faint);font-size:13px;margin:20px 0}
-.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
-.err{display:none;background:var(--bad-soft);color:var(--bad);padding:11px 14px;border-radius:var(--r);font-size:14px;font-weight:500}
-.err.on{display:block}
-.swap{margin-top:22px;text-align:center;color:var(--dim);font-size:15px}
-.swap a{color:var(--deep);font-weight:600;text-decoration:none}.swap a:hover{text-decoration:underline}
 .hint{font-size:13px;color:var(--faint);font-weight:400}
-.pwrow{display:flex;justify-content:space-between;align-items:baseline}
-.pwrow a{font-size:13px;font-weight:600;color:var(--deep);text-decoration:none}.pwrow a:hover{text-decoration:underline}
-.legal{margin-top:14px;font-size:12px;color:var(--faint);text-align:center;line-height:1.5}
-.legal a{color:var(--dim)}
-.g{width:20px;height:20px}
-.mobile-logo{display:none}
-@media (max-width:860px){body{grid-template-columns:1fr;background:#fff}.side{display:none}.main{margin:0;border-radius:0;min-height:100vh;align-content:center}.mobile-logo{display:block;height:34px;margin-bottom:28px}}
+.hint.good{color:var(--ok);font-weight:600}
+.hint.warn{color:var(--bad);font-weight:600}
+
+/* password field with a show/hide toggle inside the row */
+.pwbox{position:relative}
+.pwbox input{padding-right:72px}
+.peek{position:absolute;right:6px;top:50%;transform:translateY(-50%);height:36px;padding:0 12px;
+  border:0;border-radius:8px;background:var(--paper);color:var(--dim);
+  font:inherit;font-size:13px;font-weight:600;cursor:pointer;
+  transition:background-color .15s ease,color .15s ease}
+.peek:hover{background:var(--line);color:var(--navy)}
+
+/* length meter: longer beats complicated, no composition rules */
+.meter{height:6px;border-radius:999px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--red);border-radius:999px;
+  transition:width .2s ease,background-color .2s ease}
+.meter i.mid{background:#D98A00}
+.meter i.strong{background:var(--ok)}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:50px;padding:0 22px;
+  border-radius:12px;border:1px solid var(--line-2);background:#fff;color:var(--navy);
+  font:inherit;font-weight:600;font-size:15px;cursor:pointer;text-decoration:none;white-space:nowrap;
+  transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+.btn:hover{background:var(--paper)}
+.btn.primary{background:var(--red);border-color:var(--red);color:#fff;width:100%}
+.btn.primary:hover{background:var(--red-hi);border-color:var(--red-hi)}
+.btn:disabled{opacity:.5;cursor:default}
+.btnrow{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.btnrow .btn{flex:1}
+
+.err{display:none;background:var(--bad-soft);color:var(--bad);padding:11px 14px;
+  border-radius:12px;font-size:14px;font-weight:500}
+.err.on{display:block}
+.err a{font-weight:700}
+
+/* sent state */
+.sentbox{background:var(--ok-soft);color:var(--ok);border-radius:14px;
+  padding:16px 18px;margin-top:24px;font-size:15px}
+.sentbox b{overflow-wrap:anywhere}
+.checklist{list-style:none;padding:0;margin-top:18px;display:flex;flex-direction:column;gap:10px;color:var(--dim);font-size:15px}
+.checklist li{display:flex;gap:10px;align-items:flex-start}
+.checklist svg{width:18px;height:18px;flex:none;fill:var(--red);margin-top:3px}
+
+/* navy guidance strip under the card */
+.strip{margin-top:18px;background:var(--navy);color:#EEF1FB;border-radius:20px;
+  padding:clamp(20px,3.4vw,28px);animation:rise .45s .08s ease both}
+.strip h2{font-size:17px;font-weight:700;letter-spacing:-.01em}
+.strip h2 em{font-style:normal;color:var(--red-hi)}
+.strip p{color:#9AA3C7;font-size:14px;margin-top:8px}
+.strip a{color:#fff;font-weight:600}
+
+footer{padding:18px clamp(16px,4vw,44px);border-top:1px solid var(--line);background:#fff;
+  display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;
+  color:var(--faint);font-size:13px}
+footer a{color:var(--dim);text-decoration:none}
+footer a:hover{color:var(--red-deep);text-decoration:underline}
+
+@media (max-width:560px){
+  .back span{display:none}
+  .steps li{font-size:11px}
+  .btnrow{flex-direction:column}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<aside class="side">
-  <a href="/" aria-label="ClipVault Studio home"><img src="/brand/logo-light.svg" alt="ClipVault Studio"></a>
-  <div>
-    <h1>Clips from every stream, <em>without watching all of it.</em></h1>
-    <ul>
-      <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Records live streams and clips them as they happen</span></li>
-      <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Vertical shorts with word-by-word captions and a hook</span></li>
-      <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Free and open source: runs on your own AI key</span></li>
-    </ul>
-  </div>
-  <small>© <span id="year"></span> ClipVault Studio · <a href="/privacy" style="color:inherit">Privacy</a> · <a href="/terms" style="color:inherit">Terms</a></small>
-</aside>
-<main class="main"><div class="card">
-  <a href="/"><img class="mobile-logo" src="/brand/logo.svg" alt="ClipVault Studio"></a>
-  <h2 id="h">Reset your password</h2><p id="p">Enter the email you signed up with and we'll send you a link to choose a new password.</p>
-  <form id="ask" novalidate>
-    <div class="err" id="err" role="alert"></div>
-    <label>Email<input id="email" type="email" autocomplete="email" placeholder="you@example.com" required></label>
-    <button class="btn primary" id="go1">Send reset link</button>
-  </form>
-  <div id="sent" hidden><div class="okbox">If there's an account for that email, a reset link is on its way. It works for one hour. Check your spam folder if you don't see it.</div></div>
-  <form id="set" novalidate hidden>
-    <div class="err" id="err2" role="alert"></div>
-    <label>New password<input id="pw" type="password" autocomplete="new-password" required minlength="8"><span class="hint">At least 8 characters.</span></label>
-    <label>Type it again<input id="pw2" type="password" autocomplete="new-password" required minlength="8"></label>
-    <button class="btn primary" id="go2">Save new password</button>
-  </form>
-  <p class="swap"><a href="/login">Back to sign in</a></p>
-</div></main>
-<style>.okbox{background:#E9F6EE;color:#1F7A4D;padding:14px 16px;border-radius:var(--r);font-size:15px;line-height:1.5}</style>
+<a class="skip" href="#main">Skip to the reset form</a>
+
+<header class="topbar">
+  <a class="logo" href="/" aria-label="ClipVault Studio home"><img src="/brand/logo.svg" alt="ClipVault Studio"></a>
+  <a class="back" href="/login"><span>Remembered it?</span> Back to sign in</a>
+</header>
+
+<div class="wrap">
+  <main class="card" id="main">
+    <ol class="steps" aria-label="Reset progress">
+      <li id="step1" class="on"><b>Step 1</b>Your email</li>
+      <li id="step2"><b>Step 2</b>Check your inbox</li>
+      <li id="step3"><b>Step 3</b>New password</li>
+    </ol>
+
+    <p class="eyebrow">Account recovery</p>
+    <h1 id="h">Locked out? Get back in.</h1>
+    <p class="lede" id="p">Enter the email you signed up with and we'll send you a link to choose a new password. The link works for one hour.</p>
+
+    <form id="ask" novalidate>
+      <div class="err" id="err" role="alert"></div>
+      <label>Email
+        <input id="email" type="email" autocomplete="email" inputmode="email"
+               placeholder="you@example.com" required>
+        <span class="hint">Use the exact address on your account — a typo here is the most common reason the email never arrives.</span>
+      </label>
+      <button class="btn primary" id="go1">Send reset link</button>
+    </form>
+
+    <div id="sent" hidden>
+      <div class="sentbox" role="status">If there's an account for <b id="sentTo"></b>, a reset link is on its way. It works for one hour.</div>
+      <ul class="checklist">
+        <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Give it a minute, then check spam and promotions folders too.</span></li>
+        <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Open the newest link — requesting another one replaces the older link.</span></li>
+        <li><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Didn't ask for this? Ignore the email and your password stays the same.</span></li>
+      </ul>
+      <div class="btnrow">
+        <button class="btn" id="resend" type="button" disabled>Resend link</button>
+        <button class="btn" id="editEmail" type="button">Wrong email? Fix it</button>
+      </div>
+    </div>
+
+    <form id="set" novalidate hidden>
+      <div class="err" id="err2" role="alert"></div>
+      <label>New password
+        <span class="pwbox">
+          <input id="pw" type="password" autocomplete="new-password" required minlength="8"
+                 placeholder="A long phrase works best">
+          <button class="peek" type="button" data-peek="pw" aria-label="Show new password">Show</button>
+        </span>
+        <span class="meter" aria-hidden="true"><i id="meterFill"></i></span>
+        <span class="hint" id="pwHint">At least 8 characters. Longer is stronger — a few words you can remember beat symbols you can't. Pasting from a password manager is welcome.</span>
+      </label>
+      <label>Type it again
+        <span class="pwbox">
+          <input id="pw2" type="password" autocomplete="new-password" required minlength="8">
+          <button class="peek" type="button" data-peek="pw2" aria-label="Show repeated password">Show</button>
+        </span>
+        <span class="hint" id="matchHint" aria-live="polite"></span>
+      </label>
+      <button class="btn primary" id="go2">Save new password</button>
+    </form>
+  </main>
+
+  <section class="strip" aria-label="What happens next">
+    <h2>What happens next, <em>in plain terms</em></h2>
+    <p id="stripText">We email you a one-hour link. Opening it lets you set a new password, signs you in here, and signs you out everywhere else — so a lost session can't stay open. Your clips, campaigns and settings are untouched.</p>
+    <p>Still stuck after trying the steps above? <a href="/login">Try signing in again</a> — you may already be signed in on this device.</p>
+  </section>
+</div>
+
+<footer>
+  <span>© <span id="year"></span> ClipVault Studio</span>
+  <span><a href="/">Home</a> · <a href="/login">Sign in</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></span>
+</footer>
+
 <script>
 document.getElementById("year").textContent = new Date().getFullYear();
 const q = new URLSearchParams(location.search), token = q.get("t");
 const $ = id => document.getElementById(id);
 const fail = (box, m) => { $(box).textContent = m; $(box).classList.add("on"); };
-if (token) {
-  $("ask").hidden = true; $("set").hidden = false;
-  $("h").textContent = "Choose a new password"; $("p").textContent = "You'll be signed in, and signed out everywhere else.";
+function setStep(n) {
+  [1, 2, 3].forEach(i => {
+    $("step" + i).className = i < n ? "done" : i === n ? "on" : "";
+  });
 }
+
+/* show/hide toggles: let people check what they typed instead of shortening it */
+document.querySelectorAll("[data-peek]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const field = $(btn.dataset.peek), showing = field.type === "text";
+    field.type = showing ? "password" : "text";
+    btn.textContent = showing ? "Show" : "Hide";
+    field.focus();
+  });
+});
+
+/* live length + match feedback, rules stated before any error */
+function checkPasswords() {
+  const a = $("pw").value, b = $("pw2").value, fill = $("meterFill"), hint = $("pwHint");
+  fill.style.width = Math.min(100, a.length / 16 * 100) + "%";
+  fill.className = a.length >= 12 ? "strong" : a.length >= 8 ? "mid" : "";
+  if (!a) hint.textContent = "At least 8 characters. Longer is stronger — a few words you can remember beat symbols you can't. Pasting from a password manager is welcome.";
+  else if (a.length < 8) hint.textContent = (8 - a.length) + " more character" + (8 - a.length === 1 ? "" : "s") + " to reach the minimum.";
+  else if (a.length < 12) hint.textContent = "That works. A few more characters would make it much harder to guess.";
+  else hint.textContent = "Good length — that's the part that matters most.";
+  const m = $("matchHint");
+  if (!b) { m.textContent = ""; m.className = "hint"; }
+  else if (a === b) { m.textContent = "Both passwords match."; m.className = "hint good"; }
+  else { m.textContent = "These don't match yet."; m.className = "hint warn"; }
+}
+$("pw").addEventListener("input", checkPasswords);
+$("pw2").addEventListener("input", checkPasswords);
+
+if (token) {
+  $("ask").hidden = true; $("set").hidden = false; setStep(3);
+  $("h").textContent = "Choose a new password";
+  $("p").textContent = "You'll be signed in here, and signed out everywhere else.";
+  $("stripText").textContent = "This link works once and expires an hour after it was sent. If it has expired, request a fresh one from the reset page — your old password keeps working until you save a new one.";
+}
+
+/* resend with a short cooldown so impatient clicks don't invalidate the link in flight */
+let cooldown = null;
+function startCooldown() {
+  let left = 60, btn = $("resend");
+  btn.disabled = true;
+  clearInterval(cooldown);
+  const tick = () => {
+    btn.textContent = left > 0 ? "Resend link (" + left + "s)" : "Resend link";
+    btn.disabled = left > 0;
+    if (left-- <= 0) clearInterval(cooldown);
+  };
+  tick(); cooldown = setInterval(tick, 1000);
+}
+
+async function requestLink(email) {
+  const r = await fetch("/api/auth/forgot", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({email})});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Something went wrong. Try again.");
+}
+
 $("ask").addEventListener("submit", async e => {
   e.preventDefault(); $("err").classList.remove("on");
-  const email = $("email").value.trim(); if (!email) return fail("err", "Enter your email.");
-  $("go1").disabled = true;
+  const email = $("email").value.trim();
+  if (!email) return fail("err", "Enter your email.");
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail("err", "That email looks incomplete — check for a typo before we send anything.");
+  $("go1").disabled = true; $("go1").textContent = "Sending…";
   try {
-    const r = await fetch("/api/auth/forgot", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({email})});
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Something went wrong. Try again.");
-    $("ask").hidden = true; $("sent").hidden = false;
-  } catch (err) { fail("err", err.message); $("go1").disabled = false; }
+    await requestLink(email);
+    /* same neutral message whether or not the account exists; echoing the
+       typed address back is safe and catches typos */
+    $("sentTo").textContent = email;
+    $("ask").hidden = true; $("sent").hidden = false; setStep(2);
+    $("h").textContent = "Check your inbox";
+    $("p").textContent = "The next step happens in your email, not here.";
+    startCooldown();
+  } catch (err) { fail("err", err.message); }
+  $("go1").disabled = false; $("go1").textContent = "Send reset link";
 });
+
+$("resend").addEventListener("click", async () => {
+  const email = $("email").value.trim();
+  if (!email) return;
+  $("resend").disabled = true; $("resend").textContent = "Sending…";
+  try { await requestLink(email); startCooldown(); }
+  catch (err) { $("resend").disabled = false; $("resend").textContent = "Resend link"; alert(err.message); }
+});
+
+$("editEmail").addEventListener("click", () => {
+  $("sent").hidden = true; $("ask").hidden = false; setStep(1);
+  $("h").textContent = "Locked out? Get back in.";
+  $("p").textContent = "Enter the email you signed up with and we'll send you a link to choose a new password. The link works for one hour.";
+  $("email").focus(); $("email").select();
+});
+
 $("set").addEventListener("submit", async e => {
   e.preventDefault(); $("err2").classList.remove("on");
   const a = $("pw").value, b = $("pw2").value;
   if (a.length < 8) return fail("err2", "Use at least 8 characters.");
   if (a !== b) return fail("err2", "The two passwords don't match.");
-  $("go2").disabled = true;
+  $("go2").disabled = true; $("go2").textContent = "Saving…";
   try {
-    const r = await fetch("/api/auth/reset", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({token, password:a})});
+    const r = await fetch("/api/auth/reset", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token, password: a})});
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Something went wrong. Try again.");
     location.href = "/app";
-  } catch (err) { fail("err2", err.message); $("go2").disabled = false; }
+  } catch (err) {
+    /* expired/used links get an escape hatch, not a dead end */
+    $("err2").innerHTML = "";
+    $("err2").append(document.createTextNode(err.message + " "));
+    const a2 = document.createElement("a");
+    a2.href = "/reset"; a2.textContent = "Request a new link";
+    $("err2").append(a2);
+    $("err2").classList.add("on");
+    $("go2").disabled = false; $("go2").textContent = "Save new password";
+  }
 });
 </script>
 </body>
