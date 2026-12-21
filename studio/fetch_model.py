@@ -1,12 +1,19 @@
-"""The speech-to-text models, one per spoken language, each downloaded once.
+"""Speech-to-text models: one per spoken language, each downloaded once.
 
-English comes first and by itself, the first time it is needed (about 480 MB). The others are only downloaded when
-someone asks for them, from Settings -> Speech models or when adding a video in that language. To add a language,
-add a row to MODELS: any NVIDIA NeMo transducer model exported for sherpa-onnx works the same way.
+English is the default and arrives by itself the first time it is needed
+(about 480 MB). Other languages are fetched only when somebody asks --
+Settings -> Speech models, adding a video in that language, or
+``python -m studio.fetch_model ar`` ahead of time. Adding a language is
+adding a row to MODELS: any NVIDIA NeMo transducer model exported for
+sherpa-onnx behaves the same way, provided its word pieces mark word
+starts with the SentencePiece marker.
 
-A model is unpacked next to where it will live and moved into place only when it is whole, so a download that was
-cut off can never leave half a model behind. When a model's fingerprint (SHA-256) is known, the downloaded file is
-checked against it before anything is unpacked. (python -m studio.fetch_model [language] gets one ahead of time.)"""
+A download can never leave half a model behind. The archive lands beside
+its final home, its SHA-256 fingerprint is checked when one is known, it
+is unpacked into a scratch folder, and only a whole model is moved into
+place. Anything that fails cleans up after itself and says, in plain
+words, what to do next.
+"""
 import hashlib
 import shutil
 import ssl
@@ -15,14 +22,17 @@ import tarfile
 import threading
 import time
 import urllib.request
+from pathlib import PurePosixPath
 
 from . import config, safe
 
 _SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
 
-# language -> (name shown on the pages, the model's folder name, where it is downloaded from, size in MB, credit,
-#              the archive's SHA-256 fingerprint, or "" when it is not checked)
-# The folder name must also be the one folder inside the downloaded .tar.bz2.
+# language -> (label shown on the pages, folder name, download address,
+#              size in MB, credit, archive SHA-256 or "" when unchecked)
+# The folder name must also be the single folder inside the .tar.bz2.
+# Callers read these rows by position (label 0, folder 1, address 2,
+# size 3, credit 4, fingerprint 5), so the order is part of the contract.
 MODELS = {
     "en": ("English", config.ASR_MODEL_NAME, _SHERPA + config.ASR_MODEL_NAME + ".tar.bz2", 480,
            "Parakeet TDT 0.6b v2 by NVIDIA (CC-BY-4.0)", ""),
@@ -33,11 +43,13 @@ DEFAULT = "en"
 WAIT = 60   # seconds of silence from the connection before giving up, so a stalled download cannot hang everything
 
 _locks = {lang: threading.Lock() for lang in MODELS}
+# Progress the pages poll: is it downloading, how far, and the last error
+# in words a person can act on.
 state = {lang: {"doing": False, "percent": 0, "error": ""} for lang in MODELS}
 
 
 class WrongFile(Exception):
-    """The downloaded file is not the one expected: its fingerprint does not match."""
+    """The downloaded archive is not the expected one (fingerprint mismatch)."""
 
 
 def known(lang) -> bool:
@@ -53,22 +65,30 @@ def folder(lang: str = DEFAULT):
 
 
 def ready(lang: str = DEFAULT) -> bool:
-    """Is the whole model there: the word list and all three parts?"""
-    d = folder(lang)
-    if not (d / "tokens.txt").is_file():
+    """Is the whole model on disk: the word list and all three networks?"""
+    home = folder(lang)
+    if not (home / "tokens.txt").is_file():
         return False
-    return all(any(d.glob(f"{part}*.onnx")) for part in ("encoder", "decoder", "joiner"))
+    return all(any(home.glob(f"{part}*.onnx")) for part in ("encoder", "decoder", "joiner"))
 
 
 def status(lang: str) -> str:
-    """'ready', 'downloading' or 'missing'."""
-    return "ready" if ready(lang) else "downloading" if state[lang]["doing"] else "missing"
+    """'ready', 'downloading' or 'missing' -- what the pages display."""
+    if ready(lang):
+        return "ready"
+    return "downloading" if state[lang]["doing"] else "missing"
 
 
 def ensure(lang: str = DEFAULT, start: bool = True) -> None:
-    """Make sure the model is on this computer, downloading it if it is not. One download per language at a time:
-    anything else that needs it meanwhile waits for it here. With start=False nothing new is downloaded: this only
-    waits for a download that is already running, and says so if the model is not there."""
+    """Make sure the model is here, downloading it if it is not.
+
+    One download per language at a time: anything else that needs the
+    model meanwhile waits here for the same download rather than starting
+    a second one. With start=False nothing new is fetched -- this only
+    waits for a download already running, then explains how to add the
+    model if it still is not there. That is how non-default languages
+    stay opt-in even though jobs ask for them by name.
+    """
     if ready(lang):
         return
     if not start:
@@ -79,81 +99,116 @@ def ensure(lang: str = DEFAULT, start: bool = True) -> None:
         raise RuntimeError(f"{label(lang)} needs its speech model, which isn't on this computer yet. "
                            "Add it in Settings → Speech models (an admin can do this), then try again.")
     with _locks[lang]:
-        if not ready(lang):
+        if not ready(lang):      # another waiter may have fetched it while we queued
             _fetch(lang)
 
 
 def _ssl_context() -> ssl.SSLContext:
-    """Use the computer's own certificates and certifi's bundle too, so HTTPS works even when the system store is missing roots."""
-    ctx = ssl.create_default_context()
+    """System certificates plus certifi's bundle when available, so HTTPS
+    still verifies on machines whose own root store is incomplete."""
+    context = ssl.create_default_context()
     try:
         import certifi
-        ctx.load_verify_locations(cafile=certifi.where())
+        context.load_verify_locations(cafile=certifi.where())
     except (ImportError, OSError):
         pass
-    return ctx
+    return context
 
 
 def _save(lang: str, dest) -> str:
-    """Save the archive to dest, giving up if the connection goes quiet for WAIT seconds. Returns its SHA-256."""
-    st, digest = state[lang], hashlib.sha256()
-    with urllib.request.urlopen(MODELS[lang][2], timeout=WAIT, context=_ssl_context()) as r, open(dest, "wb") as f:
-        total, got = int(r.headers.get("Content-Length") or 0), 0
-        while chunk := r.read(1 << 20):
-            f.write(chunk)
+    """Stream the archive to dest, reporting progress, and return its
+    SHA-256. The connection timeout (WAIT) is per read, so a slow but
+    living download survives and a silent one does not."""
+    progress, digest = state[lang], hashlib.sha256()
+    with urllib.request.urlopen(MODELS[lang][2], timeout=WAIT, context=_ssl_context()) as reply, \
+            open(dest, "wb") as out:
+        try:
+            total = int(reply.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        got = 0
+        while chunk := reply.read(1 << 20):
+            out.write(chunk)
             digest.update(chunk)
             got += len(chunk)
             if total > 0:
-                st["percent"] = min(99, got * 100 // total)
+                progress["percent"] = min(99, got * 100 // total)
     return digest.hexdigest()
 
 
-def _fetch(lang: str):
-    name, size, want = MODELS[lang][1], MODELS[lang][3], MODELS[lang][5]
-    st = state[lang]
-    st.update(doing=True, percent=0, error="")
+def _unpack(archive, into) -> None:
+    """Unpack plain files and folders that stay inside `into`, nothing else.
+
+    Links, devices and paths that climb out are skipped rather than
+    followed: the archive comes from the network, so its table of
+    contents is not trusted even after the fingerprint check (English
+    has no fingerprint to check against).
+    """
+    root = into.resolve()
+    with tarfile.open(archive, "r:bz2") as bundle:
+        for member in bundle.getmembers():
+            parts = PurePosixPath(member.name).parts
+            if not parts or not (member.isfile() or member.isdir()):
+                continue
+            if member.name.startswith(("/", "\\")) or ".." in parts or ":" in parts[0]:
+                continue
+            target = (root / member.name).resolve()
+            if target != root and root not in target.parents:
+                continue
+            bundle.extract(member, into)
+
+
+def _fetch(lang: str) -> None:
+    """Download, verify, unpack and move one model into place.
+
+    Callers hold the language's lock. Every failure leaves the previous
+    state untouched -- no archive, no scratch folder, no half model --
+    and raises a RuntimeError written for the person who asked.
+    """
+    _label, name, _url, size, _credit, want = MODELS[lang]
+    progress = state[lang]
+    progress.update(doing=True, percent=0, error="")
     print(f"\n  Downloading the {label(lang)} speech model (one time, about {size} MB)...\n", flush=True)
     config.MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    tmp, part = config.MODELS_DIR / f"speech-model-{lang}.tar.bz2", config.MODELS_DIR / f"speech-model-{lang}.unpacking"
+    archive = config.MODELS_DIR / f"speech-model-{lang}.tar.bz2"
+    scratch = config.MODELS_DIR / f"speech-model-{lang}.unpacking"
     try:
-        got_sha = _save(lang, tmp)
+        got_sha = _save(lang, archive)
         if want and got_sha != want:
             raise WrongFile(f"its fingerprint (SHA-256) is {got_sha}, but ClipVault Studio expects {want}")
-        shutil.rmtree(part, ignore_errors=True)
-        part.mkdir()
-        with tarfile.open(tmp, "r:bz2") as t:
-            for m in t.getmembers():  # only plain files and folders that stay inside the unpacking folder
-                if (m.isfile() or m.isdir()) and not m.name.startswith(("/", "..")) and ".." not in m.name.split("/"):
-                    t.extract(m, part)
-        got = part / name
-        if not got.is_dir():
+        shutil.rmtree(scratch, ignore_errors=True)
+        scratch.mkdir()
+        _unpack(archive, scratch)
+        unpacked = scratch / name
+        if not unpacked.is_dir():
             raise OSError("the download did not contain the model")
-        shutil.rmtree(folder(lang), ignore_errors=True)        # a half-finished one from before
-        got.rename(folder(lang))
-        st["percent"] = 100
+        shutil.rmtree(folder(lang), ignore_errors=True)   # a half-finished one from before
+        unpacked.rename(folder(lang))
+        progress["percent"] = 100
         print(f"  {label(lang)} speech model ready.\n", flush=True)
-    except WrongFile as e:
-        st["error"] = f"The downloaded file is not the expected one: {e}."
+    except WrongFile as exc:
+        progress["error"] = f"The downloaded file is not the expected one: {exc}."
         raise RuntimeError(f"ClipVault Studio downloaded the {label(lang)} speech model, but the file is not the one it expects, "
                            "so it was not used: it may have been changed or damaged on the way. Nothing was unpacked. "
                            "Try again later. If a different download address was set (a mirror), it must hold the very "
-                           f"same file. Details: {e}.") from e
-    except Exception as e:  # noqa: BLE001
-        st["error"] = safe.friendly(e, 200)
+                           f"same file. Details: {exc}.") from exc
+    except Exception as exc:  # noqa: BLE001 - turned into plain words below
+        progress["error"] = safe.friendly(exc, 200)
         raise RuntimeError(f"ClipVault Studio couldn't download its {label(lang)} speech model (about {size} MB, needed once). "
                            "Check the internet connection and free disk space, then try again, or run "
-                           f"python -m studio.fetch_model {lang} to see what goes wrong. What it reported: {st['error']}") from e
+                           f"python -m studio.fetch_model {lang} to see what goes wrong. What it reported: {progress['error']}") from exc
     finally:
-        st["doing"] = False
-        tmp.unlink(missing_ok=True)
-        shutil.rmtree(part, ignore_errors=True)
+        progress["doing"] = False
+        archive.unlink(missing_ok=True)
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def start(lang: str) -> None:
-    """Begin downloading in the background (from the pages); progress is in state[lang]."""
+    """Begin downloading in the background (from the pages); progress is
+    in state[lang]. Asking twice, or for a model already here, is a no-op."""
     if ready(lang) or state[lang]["doing"]:
         return
-    state[lang].update(doing=True, percent=0, error="")    # shown as downloading straight away
+    state[lang].update(doing=True, percent=0, error="")   # shown as downloading straight away
 
     def run():
         try:
@@ -164,11 +219,14 @@ def start(lang: str) -> None:
             pass
         finally:
             state[lang]["doing"] = False
+
     threading.Thread(target=run, daemon=True, name=f"fetch-{lang}").start()
 
 
 def remove(lang: str) -> None:
-    """Delete a downloaded model to free the space. English stays: it is what ClipVault Studio uses by default."""
+    """Delete a downloaded model to free the space. English stays: it is
+    what ClipVault Studio uses by default, so removing it would only make
+    the next video download it again."""
     from . import transcribe
     if lang == DEFAULT:
         raise ValueError("The English speech model is always kept.")
@@ -182,12 +240,12 @@ def remove(lang: str) -> None:
             shutil.rmtree(folder(lang))
         except FileNotFoundError:
             pass
-        except OSError as e:
-            raise RuntimeError(f"Couldn't delete the {label(lang)} speech model: {e}") from e
+        except OSError as exc:
+            raise RuntimeError(f"Couldn't delete the {label(lang)} speech model: {exc}") from exc
         state[lang].update(percent=0, error="")
 
 
-def main():
+def main() -> None:
     lang = sys.argv[1] if len(sys.argv) > 1 else DEFAULT
     if lang not in MODELS:
         raise SystemExit(f"Unknown language {lang!r}. Known: {', '.join(MODELS)}")

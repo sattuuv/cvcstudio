@@ -1,9 +1,16 @@
-"""Each user's connected social accounts and personal settings (alerts, posting pause).
+"""Connected social accounts and per-user settings (alerts, posting pause).
 
-Stored under users/<user>/accounts. People connect YouTube, Instagram, TikTok, X, LinkedIn and Threads with one click: they sign in on the
-platform's own page and come back. For that, whoever runs the server registers one app with each platform once
-(its id and secret), in .env or in the dashboard (Settings, Connected apps, Set up). Those belong to the server,
-never to users."""
+Everything personal lives under users/<user>/accounts. Connecting an account
+(YouTube, Instagram, TikTok, X, LinkedIn, Threads) is a one-click sign-in on
+the platform's own page; the server operator registers one app per platform
+(id + secret, from .env or Settings -> Connected apps) and those credentials
+belong to the server, never to individual users.
+
+Sign-in safety, in one place: every connect redirect carries a single-use
+``state`` value bound to the user who started it (15 minutes), X additionally
+uses PKCE (S256), tokens are stored server-side only in 0600 files, and when
+a platform rotates a refresh token the replacement is saved immediately.
+"""
 import base64
 import hashlib
 import hmac
@@ -20,7 +27,8 @@ import httpx
 from . import config, ctx
 
 _lock = threading.RLock()
-_states: dict = {}   # one-time values for the connect redirects: state -> (user id, when, platform)
+_states: dict = {}   # connect redirects in flight: state -> (user id, started at, platform)
+_pkce: dict = {}     # X only: state -> the secret half of its PKCE proof
 
 SECRET_KEYS = ("discord_webhook", "telegram_token")
 SETTING_DEFAULTS = {"discord_webhook": "", "telegram_token": "", "telegram_chat": "", "paused": False,
@@ -44,7 +52,61 @@ TH_SCOPES = "threads_basic,threads_content_publish"
 PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok", "twitter": "X", "linkedin": "LinkedIn",
                   "threads": "Threads"}
 
+_WEEK = 7 * 86400          # Meta/Threads tokens live 60 days; renew weekly so they never lapse in use
+_STATE_TTL = 900           # a connect redirect must come back within 15 minutes
 
+
+# ------------------------------------------------------------------ small shared pieces
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _b64d(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _bearer(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _until(tok: dict, default: int, margin: int) -> float:
+    """When a token stops being trusted: its stated lifetime, less a safety margin."""
+    return time.time() + int(tok.get("expires_in", default)) - margin
+
+
+def _private_replace(path: Path, tmp: Path, text: str):
+    """Write via a neighbouring temp file, owner-readable only, then swap into place:
+    a crash mid-write can never leave a half-written token file behind."""
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        tmp.chmod(0o600)                 # these hold posting tokens: readable by the app only
+    except OSError:
+        pass
+    tmp.replace(path)
+
+
+def _wait(attempts: int, delay: float, step, timeout_message: str, sleep_first: bool = False):
+    """Poll ``step`` until it returns (True, value); it may raise to stop early.
+    Sleeping happens after every unfinished check (or before each, when asked),
+    exactly as the platforms' processing loops always have."""
+    for _ in range(attempts):
+        if sleep_first:
+            time.sleep(delay)
+        done, value = step()
+        if done:
+            return value
+        if not sleep_first:
+            time.sleep(delay)
+    raise RuntimeError(timeout_message)
+
+
+def _check(r, what):
+    if r.status_code >= 400:
+        raise RuntimeError(f"{what} failed ({r.status_code}): {r.text[:300]}")
+    return r
+
+
+# ------------------------------------------------------------------ this user's files
 def _dir() -> Path:
     d = config.user_dir(ctx.uid()) / "accounts"
     d.mkdir(parents=True, exist_ok=True)
@@ -64,13 +126,7 @@ def _read(name, default):
 def _write(name, data):
     with _lock:
         d = _dir()
-        tmp = d / (name + ".tmp")
-        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        try:
-            tmp.chmod(0o600)                 # these hold posting tokens: readable by the app only
-        except OSError:
-            pass
-        tmp.replace(d / name)
+        _private_replace(d / name, d / (name + ".tmp"), json.dumps(data, indent=1))
         if name == "settings.json":
             _settings_mem[ctx.uid()] = {**SETTING_DEFAULTS, **data}
     ctx.bump()
@@ -85,7 +141,6 @@ APPS = {"google": ("Client ID", "Client secret", "GOOGLE_CLIENT_ID", "GOOGLE_CLI
         "linkedin": ("Client ID", "Primary client secret", "CLIPVAULT_STUDIO_LINKEDIN_CLIENT_ID", "CLIPVAULT_STUDIO_LINKEDIN_CLIENT_SECRET"),
         "threads": ("Threads app ID", "Threads app secret", "CLIPVAULT_STUDIO_THREADS_APP_ID", "CLIPVAULT_STUDIO_THREADS_APP_SECRET")}
 APP_FOR = {"youtube": "google", "instagram": "instagram", "tiktok": "tiktok", "twitter": "x", "linkedin": "linkedin", "threads": "threads"}
-_pkce: dict = {}     # X's sign-in proves it is the same browser coming back: state -> the secret half of that proof
 _apps_seen = {"at": None, "data": {}}
 
 
@@ -94,6 +149,7 @@ def _apps_file() -> Path:
 
 
 def _apps_saved() -> dict:
+    """Apps saved from the dashboard, re-read only when the file changes."""
     f = _apps_file()
     try:
         at = f.stat().st_mtime_ns
@@ -108,28 +164,32 @@ def _apps_saved() -> dict:
     return _apps_seen["data"]
 
 
+def _saved_app(name: str) -> dict:
+    return _apps_saved().get(name) or {}
+
+
 def app_keys(name: str) -> tuple:
     """(id, secret) of the server's app with this platform: what the dashboard saved, or else .env."""
-    saved = _apps_saved().get(name) or {}
+    saved = _saved_app(name)
     if saved.get("id") and saved.get("secret"):
         return saved["id"], saved["secret"]
     if name == "google":
         return config.google_client()
-    _l1, _l2, id_env, secret_env = APPS[name]
+    _id_label, _secret_label, id_env, secret_env = APPS[name]
     return (config.env(id_env) or "").strip(), (config.env(secret_env) or "").strip()
 
 
 def ig_config() -> str:
     """The Facebook login configuration id for Instagram (set in the dashboard or CLIPVAULT_STUDIO_IG_CONFIG_ID). When there
     is one, Instagram connects through Facebook login; without it, through Instagram's own login."""
-    return str((_apps_saved().get("instagram") or {}).get("config") or config.env("CLIPVAULT_STUDIO_IG_CONFIG_ID") or "").strip()
+    return str(_saved_app("instagram").get("config") or config.env("CLIPVAULT_STUDIO_IG_CONFIG_ID") or "").strip()
 
 
 def app_open(platform: str) -> bool:
     """Is this platform's app open to everyone? Yes unless an admin unticked it: until a platform approves an app
     only its testers can sign in, so ordinary users are then not offered a Connect button that would fail; admins
     always see it to test."""
-    return bool((_apps_saved().get(APP_FOR[platform]) or {}).get("open", True))
+    return bool(_saved_app(APP_FOR[platform]).get("open", True))
 
 
 def can_connect(platform: str) -> bool:
@@ -140,17 +200,22 @@ def redirect_for(platform: str) -> str:
     return f"{config.PUBLIC_URL}/oauth/{platform}/callback"
 
 
+def _hint(value: str) -> str:
+    return value[:6] + "…" if len(value) > 10 else value
+
+
 def apps_public() -> dict:
     """For the setup panel: whether each app is set, never its secret."""
     out = {}
     for platform, name in APP_FOR.items():
         cid, secret = app_keys(name)
         out[platform] = {"ready": bool(cid and secret), "id_label": APPS[name][0], "secret_label": APPS[name][1],
-                         "id_hint": cid[:6] + "…" if len(cid) > 10 else cid, "redirect": redirect_for(platform),
+                         "id_hint": _hint(cid), "redirect": redirect_for(platform),
                          "https": config.PUBLIC_URL.startswith("https://"),
-                         "from_dashboard": bool((_apps_saved().get(name) or {}).get("id")), "open": app_open(platform)}
-    out["instagram"].update(config_label="Login configuration ID (Facebook login, newer Meta apps)", facebook=bool(ig_config()),
-                            config_hint=ig_config()[:6] + "…" if len(ig_config()) > 10 else ig_config())
+                         "from_dashboard": bool(_saved_app(name).get("id")), "open": app_open(platform)}
+    cfg = ig_config()
+    out["instagram"].update(config_label="Login configuration ID (Facebook login, newer Meta apps)", facebook=bool(cfg),
+                            config_hint=_hint(cfg))
     return out
 
 
@@ -160,7 +225,7 @@ def save_app(platform: str, cid: str, secret: str, config_id=None, opened=None) 
         raise ValueError("Unknown platform.")
     name = APP_FOR[platform]
     cid, secret = str(cid or "").strip()[:200], str(secret or "").strip()[:300]
-    old = _apps_saved().get(name) or {}
+    old = _saved_app(name)
     if not cid and not secret:
         raise ValueError(f"Paste the {APPS[name][0]} and {APPS[name][1]}.")
     cid = cid or old.get("id", "")                # only a new secret typed: keep the saved id
@@ -174,31 +239,29 @@ def save_app(platform: str, cid: str, secret: str, config_id=None, opened=None) 
         raise ValueError("The login configuration ID is only digits. Paste it exactly as Meta shows it.")
     with _lock:
         data = dict(_apps_saved())
-        was_open = (_apps_saved().get(name) or {}).get("open", True)
+        was_open = _saved_app(name).get("open", True)
         data[name] = {"id": cid, "secret": secret, "open": bool(opened) if opened is not None else was_open,
                       **({"config": cfg} if cfg and platform == "instagram" else {})}
-        tmp = _apps_file().with_suffix(".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        try:
-            tmp.chmod(0o600)
-        except OSError:
-            pass
-        tmp.replace(_apps_file())
+        _private_replace(_apps_file(), _apps_file().with_suffix(".tmp"), json.dumps(data))
         _apps_seen["at"] = None
     return apps_public()
 
 
+# ------------------------------------------------------------------ connect: out to the platform, and back
 def _new_state(platform: str) -> str:
+    now = time.time()
+    for key in [k for k, v in list(_states.items()) if now - v[1] > _STATE_TTL]:
+        _states.pop(key, None)
+    for key in [k for k in list(_pkce) if k not in _states]:   # proofs whose sign-in was abandoned
+        _pkce.pop(key, None)
     state = secrets.token_urlsafe(16)
-    for k in [k for k, v in list(_states.items()) if time.time() - v[1] > 900]:
-        _states.pop(k, None)
-    _states[state] = (ctx.uid(), time.time(), platform)
+    _states[state] = (ctx.uid(), now, platform)
     return state
 
 
 def _take_state(state: str, platform: str):
-    got = _states.pop(state or "", None)
-    if not got or got[0] != ctx.uid() or got[2] != platform or time.time() - got[1] > 900:
+    got = _states.pop(state or "", None)          # one-time: taken whether it passes or not
+    if not got or got[0] != ctx.uid() or got[2] != platform or time.time() - got[1] > _STATE_TTL:
         raise ValueError("This sign-in has expired. Press Connect again.")
 
 
@@ -208,7 +271,7 @@ def connect_url(platform: str) -> str:
         raise ValueError("Unknown platform.")
     if not can_connect(platform):
         raise ValueError(f"Connecting {PLATFORM_NAMES[platform]} isn't set up on this server yet.")
-    cid, _ = app_keys(APP_FOR[platform])
+    cid, _secret = app_keys(APP_FOR[platform])
     state, redirect = _new_state(platform), redirect_for(platform)
     if platform == "youtube":
         return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
@@ -226,7 +289,7 @@ def connect_url(platform: str) -> str:
     if platform == "twitter":
         verifier = secrets.token_urlsafe(48)
         _pkce[state] = verifier
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        challenge = _b64e(hashlib.sha256(verifier.encode()).digest())
         return "https://x.com/i/oauth2/authorize?" + urlencode({
             "response_type": "code", "client_id": cid, "redirect_uri": redirect, "scope": X_SCOPES, "state": state,
             "code_challenge": challenge, "code_challenge_method": "S256"}, quote_via=quote)
@@ -253,36 +316,41 @@ def connect_finish(platform: str, code: str, state: str) -> dict:
 
 
 # ------------------------------------------------------------------ links the platforms can fetch a clip from
-# Instagram takes a video by address, not as an upload. Each address works for one clip, for one hour, and is
-# signed, so it cannot be guessed or changed to reach anything else.
+# Instagram and Threads take a video by address, not as an upload. Each address
+# works for one clip, for one hour, and is signed, so it cannot be guessed or
+# changed to reach anything else.
 def _link_key() -> bytes:
     f = config.DATA_DIR / "link.key"
     if not f.exists():
         with _lock:
             if not f.exists():
-                f.write_bytes(secrets.token_bytes(32))
+                tmp = f.with_suffix(".tmp")
+                tmp.write_bytes(secrets.token_bytes(32))
                 try:
-                    f.chmod(0o600)
+                    tmp.chmod(0o600)
                 except OSError:
                     pass
+                tmp.replace(f)
     return f.read_bytes()
 
 
+def _sign(body: str) -> str:
+    return _b64e(hmac.new(_link_key(), body.encode(), hashlib.sha256).digest()[:18])
+
+
 def clip_link(job_id: str, file_name: str, seconds: int = 3600) -> str:
-    body = json.dumps([ctx.uid(), job_id, file_name, int(time.time() + seconds)], separators=(",", ":")).encode()
-    b = base64.urlsafe_b64encode(body).decode().rstrip("=")
-    sig = base64.urlsafe_b64encode(hmac.new(_link_key(), b.encode(), hashlib.sha256).digest()[:18]).decode().rstrip("=")
-    return f"{config.PUBLIC_URL}/pub/{b}.{sig}.mp4"
+    body = _b64e(json.dumps([ctx.uid(), job_id, file_name, int(time.time() + seconds)],
+                            separators=(",", ":")).encode())
+    return f"{config.PUBLIC_URL}/pub/{body}.{_sign(body)}.mp4"
 
 
 def read_clip_link(token: str):
     """(user id, job id, file name) for a valid, unexpired link, else None."""
     try:
-        b, sig = token.split(".")
-        want = base64.urlsafe_b64encode(hmac.new(_link_key(), b.encode(), hashlib.sha256).digest()[:18]).decode().rstrip("=")
-        if not hmac.compare_digest(sig, want):
+        body, sig = token.split(".")
+        if not hmac.compare_digest(sig, _sign(body)):
             return None
-        uid, job_id, name, until = json.loads(base64.urlsafe_b64decode(b + "=" * (-len(b) % 4)))
+        uid, job_id, name, until = json.loads(_b64d(body))
         if time.time() > until or not re.fullmatch(r"[\w\-]+\.mp4", name):
             return None
         return uid, job_id, name
@@ -290,14 +358,23 @@ def read_clip_link(token: str):
         return None
 
 
+def _public_link_ok() -> bool:
+    """Can a platform fetch a clip from this server? Only from a public https address."""
+    return config.PUBLIC_URL.startswith("https://") and not any(
+        h in config.PUBLIC_URL for h in ("localhost", "127.0.0.1", "[::1]", ".local", ".test"))
+
+
 # ------------------------------------------------------------------ settings
 _settings_mem: dict = {}
+_BOOL_SETTINGS = ("paused", "tour_done", "os_seen", "rated")
+_RANGED_SETTINGS = {"digest_hour": (0, 23), "day_limit": (1, 20)}   # day_limit: most posts the schedule takes on one day
 
 
 def settings() -> dict:
     u = ctx.uid()
     if u not in _settings_mem:
-        _settings_mem[u] = {**SETTING_DEFAULTS, **_read("settings.json", {})}
+        saved = _read("settings.json", {})
+        _settings_mem[u] = {**SETTING_DEFAULTS, **(saved if isinstance(saved, dict) else {})}
     return dict(_settings_mem[u])
 
 
@@ -307,12 +384,11 @@ def save_settings(patch: dict) -> dict:
         for k, v in patch.items():
             if k not in SETTING_DEFAULTS:
                 continue
-            if k in ("paused", "tour_done", "os_seen", "rated"):
+            if k in _BOOL_SETTINGS:
                 v = bool(v)
-            elif k == "digest_hour":
-                v = max(0, min(23, int(v)))
-            elif k == "day_limit":
-                v = max(1, min(20, int(v)))  # most posts the schedule takes on one day
+            elif k in _RANGED_SETTINGS:
+                low, high = _RANGED_SETTINGS[k]
+                v = max(low, min(high, int(v)))
             else:
                 v = str(v).strip()[:300]
                 if k == "discord_webhook" and v and not v.startswith("https://discord.com/api/webhooks/"):
@@ -325,42 +401,47 @@ def save_settings(patch: dict) -> dict:
 
 
 def public_settings() -> dict:
-    s = settings()
-    return {k: (bool(v) if k in SECRET_KEYS else v) for k, v in s.items()}
+    """Settings as the page may see them: secrets only as "is one saved"."""
+    return {k: (bool(v) if k in SECRET_KEYS else v) for k, v in settings().items()}
 
 
-# ------------------------------------------------------------------ accounts
+# ------------------------------------------------------------------ the account store
 def _all() -> list:
-    return [a for a in _read("accounts.json", []) if a.get("platform") in PLATFORM_NAMES]
+    rows = _read("accounts.json", [])
+    if not isinstance(rows, list):
+        return []
+    return [a for a in rows if isinstance(a, dict) and a.get("platform") in PLATFORM_NAMES]
 
 
 def get(aid):
-    return next((a for a in _all() if a["id"] == aid), None)
+    return next((a for a in _all() if a.get("id") == aid), None)
 
 
 def list_accounts() -> list:
-    return [{"id": a["id"], "platform": a["platform"], "label": PLATFORM_NAMES[a["platform"]], "name": a["name"],
-             "added": a["added"], "detail": a.get("detail", ""),
-             # a TikTok account connected before drafts: connected once more, it can be sent drafts
-             **({"reconnect": "video.upload" not in a.get("scopes", "")} if a["platform"] == "tiktok" else {})}
-            for a in _all()]
+    out = []
+    for a in _all():
+        row = {"id": a["id"], "platform": a["platform"], "label": PLATFORM_NAMES[a["platform"]], "name": a["name"],
+               "added": a["added"], "detail": a.get("detail", "")}
+        if a["platform"] == "tiktok":
+            # a TikTok account connected before drafts: connected once more, it can be sent drafts
+            row["reconnect"] = "video.upload" not in a.get("scopes", "")
+        out.append(row)
+    return out
 
 
 def _put(acc):
     with _lock:
-        rest = [a for a in _all() if a["id"] != acc["id"]]
-        _write("accounts.json", rest + [acc])
+        _write("accounts.json", [a for a in _all() if a.get("id") != acc["id"]] + [acc])
 
 
 def remove(aid):
     with _lock:
-        _write("accounts.json", [a for a in _all() if a["id"] != aid])
+        _write("accounts.json", [a for a in _all() if a.get("id") != aid])
 
 
-def _check(r, what):
-    if r.status_code >= 400:
-        raise RuntimeError(f"{what} failed ({r.status_code}): {r.text[:300]}")
-    return r
+def _save(acc: dict) -> dict:
+    _put(acc)
+    return acc
 
 
 # ------------------------------------------------------------------ YouTube
@@ -368,34 +449,33 @@ def youtube_ready() -> bool:
     return can_connect("youtube")
 
 
-def _youtube_finish(code: str) -> dict:
+def _google_token(form: dict, what: str) -> dict:
     cid, secret = app_keys("google")
-    tok = _check(httpx.post("https://oauth2.googleapis.com/token", data={
-        "code": code, "client_id": cid, "client_secret": secret,
-        "redirect_uri": redirect_for("youtube"), "grant_type": "authorization_code"}, timeout=30), "Google sign-in").json()
+    return _check(httpx.post("https://oauth2.googleapis.com/token",
+                             data={"client_id": cid, "client_secret": secret, **form}, timeout=30), what).json()
+
+
+def _youtube_finish(code: str) -> dict:
+    tok = _google_token({"code": code, "redirect_uri": redirect_for("youtube"),
+                         "grant_type": "authorization_code"}, "Google sign-in")
     if "refresh_token" not in tok:
         raise ValueError("Google did not return a long-lived sign-in. Remove ClipVault Studio's access in your Google account and connect again.")
     ch = _check(httpx.get("https://www.googleapis.com/youtube/v3/channels", params={"part": "snippet", "mine": "true"},
-                          headers={"Authorization": f"Bearer {tok['access_token']}"}, timeout=30), "Reading the channel").json()
+                          headers=_bearer(tok["access_token"]), timeout=30), "Reading the channel").json()
     if not ch.get("items"):
         raise ValueError("That Google account has no YouTube channel. Create one on YouTube, then connect again.")
     item = ch["items"][0]
-    acc = {"id": f"yt_{item['id']}", "platform": "youtube", "name": item["snippet"]["title"], "added": time.time(),
-           "refresh_token": tok["refresh_token"], "access_token": tok["access_token"],
-           "expires": time.time() + tok.get("expires_in", 3600) - 60}
-    _put(acc)
-    return acc
+    return _save({"id": f"yt_{item['id']}", "platform": "youtube", "name": item["snippet"]["title"], "added": time.time(),
+                  "refresh_token": tok["refresh_token"], "access_token": tok["access_token"],
+                  "expires": _until(tok, 3600, 60)})
 
 
 def _yt_token(acc) -> str:
     if acc.get("expires", 0) > time.time():
         return acc["access_token"]
-    cid, secret = app_keys("google")
-    tok = _check(httpx.post("https://oauth2.googleapis.com/token", data={
-        "client_id": cid, "client_secret": secret,
-        "refresh_token": acc["refresh_token"], "grant_type": "refresh_token"}, timeout=30),
-        "Refreshing the YouTube sign-in").json()
-    acc.update(access_token=tok["access_token"], expires=time.time() + tok.get("expires_in", 3600) - 60)
+    tok = _google_token({"refresh_token": acc["refresh_token"], "grant_type": "refresh_token"},
+                        "Refreshing the YouTube sign-in")
+    acc.update(access_token=tok["access_token"], expires=_until(tok, 3600, 60))
     _put(acc)
     return acc["access_token"]
 
@@ -403,8 +483,9 @@ def _yt_token(acc) -> str:
 def youtube_upload(acc, path: Path, title: str, description: str, tags: list, privacy: str, lang: str = "", recorded: float = 0):
     """Upload a clip as a Short. `lang`: the language spoken and written (two letters), so YouTube shows it to the
     right viewers and captions it properly; `recorded`: when the stream or video was recorded."""
-    token = _yt_token(acc)
-    meta = {"snippet": {"title": re.sub(r"[<>]", "", title)[:100] or "Clip", "description": re.sub(r"[<>]", "", description)[:4900],
+    auth = _bearer(_yt_token(acc))
+    clean = lambda text, limit: re.sub(r"[<>]", "", text)[:limit]   # noqa: E731 - YouTube rejects angle brackets
+    meta = {"snippet": {"title": clean(title, 100) or "Clip", "description": clean(description, 4900),
                         "tags": tags[:15], "categoryId": "20"},
             "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "embeddable": True,
                        "publicStatsViewable": True, "license": "youtube", "containsSyntheticMedia": False}}
@@ -414,35 +495,42 @@ def youtube_upload(acc, path: Path, title: str, description: str, tags: list, pr
     if recorded:
         meta["recordingDetails"] = {"recordingDate": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(recorded))}
         parts += ",recordingDetails"
-    size = path.stat().st_size
     start = _check(httpx.post("https://www.googleapis.com/upload/youtube/v3/videos",
                               params={"uploadType": "resumable", "part": parts}, json=meta,
-                              headers={"Authorization": f"Bearer {token}", "X-Upload-Content-Type": "video/mp4",
-                                       "X-Upload-Content-Length": str(size)}, timeout=60), "Starting the YouTube upload")
+                              headers={**auth, "X-Upload-Content-Type": "video/mp4",
+                                       "X-Upload-Content-Length": str(path.stat().st_size)}, timeout=60),
+                   "Starting the YouTube upload")
     with path.open("rb") as f:
         done = _check(httpx.put(start.headers["Location"], content=f.read(),
-                                headers={"Authorization": f"Bearer {token}", "Content-Type": "video/mp4"}, timeout=900),
+                                headers={**auth, "Content-Type": "video/mp4"}, timeout=900),
                       "Uploading to YouTube").json()
     return done["id"], f"https://www.youtube.com/shorts/{done['id']}"
+
+
+def _yt_video_rows(acc, ids: list, part: str, what: str):
+    """Yield (batch of ids, rows YouTube returned for it), 50 ids at a time."""
+    for i in range(0, len(ids), 50):
+        batch = ids[i:i + 50]
+        r = _check(httpx.get("https://www.googleapis.com/youtube/v3/videos",
+                             params={"part": part, "id": ",".join(batch)},
+                             headers=_bearer(_yt_token(acc)), timeout=30), what).json()
+        yield batch, r.get("items", [])
 
 
 def youtube_states(acc, ids: list) -> dict:
     """{video id: (state, why)} for uploaded videos: "processed" once YouTube has finished with it and it can be
     watched, "uploaded" while YouTube is still processing, or "failed" / "rejected" / "deleted" (why: YouTube's reason)."""
     out = {}
-    for i in range(0, len(ids), 50):
-        r = _check(httpx.get("https://www.googleapis.com/youtube/v3/videos",
-                             params={"part": "status,processingDetails", "id": ",".join(ids[i:i + 50])},
-                             headers={"Authorization": f"Bearer {_yt_token(acc)}"}, timeout=30), "Checking the YouTube upload").json()
+    for batch, items in _yt_video_rows(acc, ids, "status,processingDetails", "Checking the YouTube upload"):
         seen = set()
-        for it in r.get("items", []):
+        for it in items:
             st = it.get("status") or {}
             seen.add(it["id"])
             state = st.get("uploadStatus") or "uploaded"
             if (it.get("processingDetails") or {}).get("processingStatus") == "failed":
                 state = "failed"
             out[it["id"]] = (state, st.get("failureReason") or st.get("rejectionReason") or "")
-        for v in ids[i:i + 50]:
+        for v in batch:
             if v not in seen:
                 out[v] = ("deleted", "")
     return out
@@ -450,16 +538,70 @@ def youtube_states(acc, ids: list) -> dict:
 
 def youtube_views(acc, ids: list) -> dict:
     out = {}
-    for i in range(0, len(ids), 50):
-        r = _check(httpx.get("https://www.googleapis.com/youtube/v3/videos",
-                             params={"part": "statistics", "id": ",".join(ids[i:i + 50])},
-                             headers={"Authorization": f"Bearer {_yt_token(acc)}"}, timeout=30), "Reading YouTube views").json()
-        for it in r.get("items", []):
+    for _batch, items in _yt_video_rows(acc, ids, "statistics", "Reading YouTube views"):
+        for it in items:
             out[it["id"]] = int(it["statistics"].get("viewCount", 0))
     return out
 
 
 # ------------------------------------------------------------------ Instagram (Instagram Login, professional accounts)
+_IG_KINDS = {"BUSINESS": "Business account", "MEDIA_CREATOR": "Creator account"}
+
+
+def _fb_long(token: str, cid: str = "", secret: str = "") -> str:
+    """A short-lived Facebook token swapped for a long-lived (60 day) one; the same call renews a long-lived one."""
+    if not cid:
+        cid, secret = app_keys("instagram")
+    r = _check(httpx.get(f"{FB}/oauth/access_token", params={"grant_type": "fb_exchange_token", "client_id": cid,
+                                                            "client_secret": secret, "fb_exchange_token": token}, timeout=30),
+               "Keeping the Instagram sign-in").json()
+    return r.get("access_token") or token
+
+
+def _fb_shared(token: str, cid: str, secret: str):
+    """What the sign-in shared, from the token itself: (Instagram ids, Facebook user, scopes, Page ids)."""
+    ids, page_ids, scopes, fb_user = [], [], set(), ""
+    try:
+        info = _check(httpx.get(f"{FB}/debug_token", params={"input_token": token, "access_token": f"{cid}|{secret}"}, timeout=30),
+                      "Reading what was shared").json().get("data", {})
+        fb_user = str(info.get("user_id") or "")
+        scopes = set(info.get("scopes") or [])
+        for g in info.get("granular_scopes") or []:
+            sc = str(g.get("scope", ""))
+            scopes.add(sc)
+            targets = [str(i) for i in g.get("target_ids") or []]
+            if sc.startswith("instagram"):
+                ids += targets
+            elif sc.startswith("pages_"):
+                page_ids += targets
+    except Exception:  # noqa: BLE001 - keep whatever was read; the Pages read below may still name the accounts
+        pass
+    return ids, fb_user, scopes, page_ids
+
+
+def _fb_pages(token: str, page_ids: list) -> list:
+    """The Pages the person manages, plus any shared through a business, each with its linked Instagram account."""
+    fields = "instagram_business_account{id},connected_instagram_account{id}"
+    try:
+        pages = _check(httpx.get(f"{FB}/me/accounts", params={"fields": "id," + fields, "limit": 100, "access_token": token}, timeout=30),
+                       "Reading the Instagram accounts").json().get("data", []) or []
+    except Exception:  # noqa: BLE001
+        pages = []
+    seen = {str(p.get("id")) for p in pages}
+    for pid in [p for p in dict.fromkeys(page_ids) if p not in seen][:20]:
+        try:
+            pages.append(_check(httpx.get(f"{FB}/{pid}", params={"fields": "id," + fields, "access_token": token}, timeout=30),
+                                "Reading a Page").json())
+        except Exception:  # noqa: BLE001
+            pass
+    return pages
+
+
+def _page_ig_ids(pages: list) -> list:
+    return [str(p[k]["id"]) for p in pages for k in ("instagram_business_account", "connected_instagram_account")
+            if (p.get(k) or {}).get("id")]
+
+
 def _instagram_finish_fb(code: str) -> dict:
     """Facebook login: the code becomes the person's access token (swapped for a 60-day one and renewed weekly), which
     names the Instagram accounts they shared; every one of them is connected, and the first is returned."""
@@ -471,40 +613,9 @@ def _instagram_finish_fb(code: str) -> dict:
         token = _fb_long(tok["access_token"], cid, secret)
     except Exception:  # noqa: BLE001
         token = tok["access_token"]
-    ids, fb_user, scopes, page_ids = [], "", set(), []
-    try:        # what was shared, from the token itself: Instagram accounts and Pages
-        info = _check(httpx.get(f"{FB}/debug_token", params={"input_token": token, "access_token": f"{cid}|{secret}"}, timeout=30),
-                      "Reading what was shared").json().get("data", {})
-        fb_user = str(info.get("user_id") or "")
-        scopes = set(info.get("scopes") or [])
-        for g in info.get("granular_scopes") or []:
-            sc = str(g.get("scope", ""))
-            scopes.add(sc)
-            if sc.startswith("instagram"):
-                ids += [str(i) for i in g.get("target_ids") or []]
-            elif sc.startswith("pages_"):
-                page_ids += [str(i) for i in g.get("target_ids") or []]
-    except Exception:  # noqa: BLE001
-        pass
-    fields = "instagram_business_account{id},connected_instagram_account{id}"
-    pages = []
-    try:        # the Pages the person manages, with the Instagram account linked to each
-        pages = _check(httpx.get(f"{FB}/me/accounts", params={"fields": "id," + fields, "limit": 100, "access_token": token}, timeout=30),
-                       "Reading the Instagram accounts").json().get("data", []) or []
-    except Exception:  # noqa: BLE001
-        pass
-    seen = {str(p.get("id")) for p in pages}
-    for pid in [p for p in dict.fromkeys(page_ids) if p not in seen][:20]:   # Pages shared through a business, not listed above
-        try:
-            pages.append(_check(httpx.get(f"{FB}/{pid}", params={"fields": "id," + fields, "access_token": token}, timeout=30),
-                                "Reading a Page").json())
-        except Exception:  # noqa: BLE001
-            pass
-    for p in pages:
-        for k in ("instagram_business_account", "connected_instagram_account"):
-            if (p.get(k) or {}).get("id"):
-                ids.append(str(p[k]["id"]))
-    ids = list(dict.fromkeys(ids))
+    ids, fb_user, scopes, page_ids = _fb_shared(token, cid, secret)
+    pages = _fb_pages(token, page_ids)
+    ids = list(dict.fromkeys(ids + _page_ig_ids(pages)))
     notes = []
     if not ids:     # a business (system user) sign-in: the Instagram account is an asset of that user, not behind a Page
         ids, notes = _ig_probe(token)
@@ -521,7 +632,7 @@ def _instagram_finish_fb(code: str) -> dict:
         raise ValueError("The shared Facebook Page has no Instagram account linked. Link your Instagram Business or Creator "
                          "account to that Page (Instagram: Settings, Account type and tools, or the Page's settings), then connect again." + why)
     first = None
-    for ig_id in ids[:5]:
+    for ig_id in ids[:5]:               # every shared account is connected; the first is returned
         acc = _instagram_save_fb(token, ig_id, fb_user)
         first = first or acc
     return first
@@ -542,24 +653,24 @@ def _ig_probe(token: str):
         try:
             r = httpx.get(url, params={**params, "access_token": token}, timeout=20)
         except Exception:  # noqa: BLE001
-            notes.append(f"{name}:x"); continue
+            notes.append(f"{name}:x")
+            continue
         try:
             j = r.json() or {}
         except Exception:  # noqa: BLE001
             j = {}
         if r.status_code >= 400:
-            notes.append(f"{name}:{(j.get('error') or {}).get('code', r.status_code)}"); continue
+            notes.append(f"{name}:{(j.get('error') or {}).get('code', r.status_code)}")
+            continue
         rows = j.get("data") if isinstance(j.get("data"), list) else None
         notes.append(f"{name}:{len(rows) if rows is not None else 'ok'}")
-        for row in rows or []:
-            if name == "assigned_pages":
-                ids += [str((row.get(k) or {}).get("id")) for k in ("instagram_business_account", "connected_instagram_account")
-                        if (row.get(k) or {}).get("id")]
-            elif row.get("id"):
-                ids.append(str(row["id"]))
+        if name == "assigned_pages":
+            ids += _page_ig_ids(rows or [])
+        else:
+            ids += [str(row["id"]) for row in rows or [] if row.get("id")]
     if not ids:
         try:
-            r = httpx.get(f"{IG}/me", params={"fields": "user_id"}, headers={"Authorization": f"Bearer {token}"}, timeout=20)
+            r = httpx.get(f"{IG}/me", params={"fields": "user_id"}, headers=_bearer(token), timeout=20)
             notes.append(f"instagram_api:{r.status_code}")
             if r.status_code < 400 and r.json().get("user_id"):
                 return ["ig"], notes
@@ -568,26 +679,15 @@ def _ig_probe(token: str):
     return list(dict.fromkeys(ids)), notes
 
 
-def _fb_long(token: str, cid: str = "", secret: str = "") -> str:
-    """A short-lived Facebook token swapped for a long-lived (60 day) one; the same call renews a long-lived one."""
-    if not cid:
-        cid, secret = app_keys("instagram")
-    r = _check(httpx.get(f"{FB}/oauth/access_token", params={"grant_type": "fb_exchange_token", "client_id": cid,
-                                                            "client_secret": secret, "fb_exchange_token": token}, timeout=30),
-               "Keeping the Instagram sign-in").json()
-    return r.get("access_token") or token
-
-
 def _instagram_save_fb(token: str, ig_id: str, fb_user: str = "") -> dict:
     # account_type only exists on Instagram's own API; asking Facebook's for it fails the whole read
     me = _check(httpx.get(f"{FB}/{ig_id}", params={"fields": "id,username", "access_token": token}, timeout=30),
                 "Reading the Instagram account").json()
     kind = str(me.get("account_type") or "")
-    acc = {"id": f"ig_{me.get('id') or ig_id}", "platform": "instagram", "api": "facebook", "name": "@" + str(me.get("username") or ig_id),
-           "added": time.time(), "user_id": str(me.get("id") or ig_id), "token": token, "token_time": time.time(),
-           "fb_user": fb_user, "detail": {"BUSINESS": "Business account", "MEDIA_CREATOR": "Creator account"}.get(kind.upper(), "")}
-    _put(acc)
-    return acc
+    return _save({"id": f"ig_{me.get('id') or ig_id}", "platform": "instagram", "api": "facebook",
+                  "name": "@" + str(me.get("username") or ig_id), "added": time.time(),
+                  "user_id": str(me.get("id") or ig_id), "token": token, "token_time": time.time(),
+                  "fb_user": fb_user, "detail": _IG_KINDS.get(kind.upper(), "")})
 
 
 def meta_user(signed_request: str) -> str:
@@ -595,11 +695,10 @@ def meta_user(signed_request: str) -> str:
     it was signed with this app's secret. Raises ValueError if it was not."""
     try:
         sig, payload = (signed_request or "").split(".", 1)
-        want = base64.urlsafe_b64encode(hmac.new(app_keys("instagram")[1].encode(), payload.encode(), hashlib.sha256).digest()).rstrip(b"=")
-        if not hmac.compare_digest(sig.encode(), want):
+        want = _b64e(hmac.new(app_keys("instagram")[1].encode(), payload.encode(), hashlib.sha256).digest())
+        if not hmac.compare_digest(sig, want):
             raise ValueError
-        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        return str(data["user_id"])
+        return str(json.loads(_b64d(payload))["user_id"])
     except Exception:  # noqa: BLE001
         raise ValueError("That request was not signed by Meta.") from None
 
@@ -608,7 +707,7 @@ def forget_facebook_user(fb_user: str) -> int:
     """Remove every Instagram account connected by this Facebook person, for whoever in ClipVault Studio connected it."""
     if not fb_user:
         return 0
-    n = 0
+    removed = 0
     users = config.DATA_DIR / "users"
     for d in users.iterdir() if users.is_dir() else []:
         f = d / "accounts" / "accounts.json"
@@ -616,12 +715,14 @@ def forget_facebook_user(fb_user: str) -> int:
             items = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        keep = [a for a in items if not (a.get("platform") == "instagram" and a.get("fb_user") == fb_user)]
+        if not isinstance(items, list):
+            continue
+        keep = [a for a in items if not (isinstance(a, dict) and a.get("platform") == "instagram" and a.get("fb_user") == fb_user)]
         if len(keep) != len(items):
             with _lock:
-                f.write_text(json.dumps(keep, indent=1), encoding="utf-8")
-            n += len(items) - len(keep)
-    return n
+                _private_replace(f, f.with_suffix(".tmp"), json.dumps(keep, indent=1))
+            removed += len(items) - len(keep)
+    return removed
 
 
 def _instagram_finish(code: str) -> dict:
@@ -636,20 +737,18 @@ def _instagram_finish(code: str) -> dict:
     if "instagram_business_content_publish" not in str(short.get("permissions", "instagram_business_content_publish")):
         raise ValueError("ClipVault Studio needs permission to publish. Connect again and leave every box ticked.")
     long = _check(httpx.get(f"{IG}/access_token", params={"grant_type": "ig_exchange_token", "client_secret": secret,
-                                                         "access_token": short["access_token"]}, timeout=30),
+                                                          "access_token": short["access_token"]}, timeout=30),
                   "Keeping the Instagram sign-in").json()
     return _instagram_save(long["access_token"])
 
 
 def _instagram_save(token: str) -> dict:
     me = _check(httpx.get(f"{IG}/me", params={"fields": "user_id,username,account_type"},
-                          headers={"Authorization": f"Bearer {token}"}, timeout=30), "Reading the Instagram account").json()
+                          headers=_bearer(token), timeout=30), "Reading the Instagram account").json()
     kind = str(me.get("account_type") or "")
-    acc = {"id": f"ig_{me['user_id']}", "platform": "instagram", "name": "@" + me["username"], "added": time.time(),
-           "user_id": str(me["user_id"]), "token": token, "token_time": time.time(),
-           "detail": {"BUSINESS": "Business account", "MEDIA_CREATOR": "Creator account"}.get(kind.upper(), "")}
-    _put(acc)
-    return acc
+    return _save({"id": f"ig_{me['user_id']}", "platform": "instagram", "name": "@" + me["username"], "added": time.time(),
+                  "user_id": str(me["user_id"]), "token": token, "token_time": time.time(),
+                  "detail": _IG_KINDS.get(kind.upper(), "")})
 
 
 def instagram_add(token: str) -> dict:
@@ -662,21 +761,18 @@ def _ig_host(acc) -> str:
 
 
 def _ig_token(acc) -> str:
-    if acc.get("api") == "facebook":
-        if time.time() - acc.get("token_time", 0) > 7 * 86400:      # renewed weekly, so it never lapses while ClipVault Studio is used
-            try:
-                acc.update(token=_fb_long(acc["token"]), token_time=time.time())
-                _put(acc)
-            except Exception:  # noqa: BLE001 - keep using the current token until it truly expires
-                pass
-        return acc["token"]
-    if time.time() - acc.get("token_time", 0) > 7 * 86400:  # tokens last 60 days; refresh weekly
+    """The current token, renewed weekly so it never lapses while ClipVault Studio is used.
+    A failed renewal keeps the current token until it truly expires."""
+    if time.time() - acc.get("token_time", 0) > _WEEK:
         try:
-            r = _check(httpx.get(f"{IG}/refresh_access_token", params={"grant_type": "ig_refresh_token"},
-                                 headers={"Authorization": f"Bearer {acc['token']}"}, timeout=30), "Refreshing").json()
-            acc.update(token=r["access_token"], token_time=time.time())
+            if acc.get("api") == "facebook":
+                fresh = _fb_long(acc["token"])
+            else:
+                fresh = _check(httpx.get(f"{IG}/refresh_access_token", params={"grant_type": "ig_refresh_token"},
+                                         headers=_bearer(acc["token"]), timeout=30), "Refreshing").json()["access_token"]
+            acc.update(token=fresh, token_time=time.time())
             _put(acc)
-        except Exception:  # noqa: BLE001 - keep using the current token until it truly expires
+        except Exception:  # noqa: BLE001
             pass
     return acc["token"]
 
@@ -685,37 +781,35 @@ def instagram_upload(acc, path: Path, caption: str, job_id: str = ""):
     """A Reel. On a public site Instagram fetches the clip from a one-hour signed link; on a computer it cannot
     reach, the file is sent instead (only possible for some app types)."""
     token = _ig_token(acc)
-    auth = {"Authorization": f"Bearer {token}"}
-    uid, IG = acc["user_id"], _ig_host(acc)
-    reachable = config.PUBLIC_URL.startswith("https://") and not any(h in config.PUBLIC_URL for h in ("localhost", "127.0.0.1", "[::1]", ".local", ".test"))
-    if reachable and job_id:
-        box = _check(httpx.post(f"{IG}/{uid}/media", data={"media_type": "REELS", "video_url": clip_link(job_id, path.name),
-                                                           "caption": caption[:2200], "share_to_feed": "true"},
+    auth = _bearer(token)
+    uid, host = acc["user_id"], _ig_host(acc)
+    if _public_link_ok() and job_id:
+        box = _check(httpx.post(f"{host}/{uid}/media", data={"media_type": "REELS", "video_url": clip_link(job_id, path.name),
+                                                             "caption": caption[:2200], "share_to_feed": "true"},
                                 headers=auth, timeout=60), "Starting the Instagram post").json()
     else:
-        box = _check(httpx.post(f"{IG}/{uid}/media", data={"media_type": "REELS", "upload_type": "resumable",
-                                                           "caption": caption[:2200], "share_to_feed": "true"},
+        box = _check(httpx.post(f"{host}/{uid}/media", data={"media_type": "REELS", "upload_type": "resumable",
+                                                             "caption": caption[:2200], "share_to_feed": "true"},
                                 headers=auth, timeout=60), "Starting the Instagram upload").json()
         with path.open("rb") as f:
             _check(httpx.post(f"{IG_UPLOAD}/{box['id']}", content=f.read(),
                               headers={"Authorization": f"OAuth {token}", "offset": "0",
                                        "file_size": str(path.stat().st_size)}, timeout=900),
                    "Uploading to Instagram (posting from a computer needs a public https address)")
-    for _ in range(90):
-        st = _check(httpx.get(f"{IG}/{box['id']}", params={"fields": "status_code,status"}, headers=auth, timeout=30),
+
+    def processed():
+        st = _check(httpx.get(f"{host}/{box['id']}", params={"fields": "status_code,status"}, headers=auth, timeout=30),
                     "Checking the Instagram upload").json()
-        if st.get("status_code") in ("FINISHED", "PUBLISHED"):
-            break
         if st.get("status_code") in ("ERROR", "EXPIRED"):
             raise RuntimeError(f"Instagram rejected the video: {st.get('status', st['status_code'])}")
-        time.sleep(6)
-    else:
-        raise RuntimeError("Instagram took too long to process the video.")
-    pub = _check(httpx.post(f"{IG}/{uid}/media_publish", data={"creation_id": box["id"]}, headers=auth, timeout=60),
+        return st.get("status_code") in ("FINISHED", "PUBLISHED"), None
+
+    _wait(90, 6, processed, "Instagram took too long to process the video.")
+    pub = _check(httpx.post(f"{host}/{uid}/media_publish", data={"creation_id": box["id"]}, headers=auth, timeout=60),
                  "Publishing on Instagram").json()
     link = ""
     try:
-        link = httpx.get(f"{IG}/{pub['id']}", params={"fields": "permalink"}, headers=auth, timeout=30).json().get("permalink", "")
+        link = httpx.get(f"{host}/{pub['id']}", params={"fields": "permalink"}, headers=auth, timeout=30).json().get("permalink", "")
     except Exception:  # noqa: BLE001
         pass
     return pub["id"], link
@@ -723,7 +817,7 @@ def instagram_upload(acc, path: Path, caption: str, job_id: str = ""):
 
 def instagram_views(acc, media_id: str):
     r = httpx.get(f"{_ig_host(acc)}/{media_id}/insights", params={"metric": "views"},
-                  headers={"Authorization": f"Bearer {_ig_token(acc)}"}, timeout=30)
+                  headers=_bearer(_ig_token(acc)), timeout=30)
     if r.status_code != 200:
         return None
     data = r.json().get("data", [])
@@ -738,7 +832,7 @@ def _tt(r, what):
     except ValueError:
         data = {}
     err = data.get("error") if isinstance(data.get("error"), dict) else {}
-    if r.status_code >= 400 or (err and err.get("code") not in (None, "ok")) or (isinstance(data.get("error"), str)):
+    if r.status_code >= 400 or (err and err.get("code") not in (None, "ok")) or isinstance(data.get("error"), str):
         code = err.get("code") or data.get("error") or r.status_code
         msg = err.get("message") or data.get("error_description") or r.text[:200]
         e = RuntimeError(f"{what} failed ({code}): {msg}")
@@ -759,15 +853,13 @@ def _tiktok_finish(code: str) -> dict:
         raise ValueError("ClipVault Studio needs permission to post videos. Connect again and allow posting.")
     acc = {"id": f"tt_{tok['open_id']}", "platform": "tiktok", "name": "TikTok account", "added": time.time(),
            "open_id": tok["open_id"], "access_token": tok["access_token"], "refresh_token": tok["refresh_token"],
-           "scopes": str(tok.get("scope", "")),
-           "expires": time.time() + int(tok.get("expires_in", 7200)) - 120}
+           "scopes": str(tok.get("scope", "")), "expires": _until(tok, 7200, 120)}
     try:
         info = _tiktok_creator(acc)
         acc["name"] = "@" + info["creator_username"] if info.get("creator_username") else info.get("creator_nickname") or acc["name"]
     except Exception:  # noqa: BLE001 - the name is only for showing
         pass
-    _put(acc)
-    return acc
+    return _save(acc)
 
 
 def _tt_token(acc) -> str:
@@ -776,14 +868,14 @@ def _tt_token(acc) -> str:
     tok = _tt_tokens({"grant_type": "refresh_token", "refresh_token": acc["refresh_token"]})
     # every refresh hands out a new refresh token and retires the old one: keep the new one straight away
     acc.update(access_token=tok["access_token"], refresh_token=tok.get("refresh_token", acc["refresh_token"]),
-               expires=time.time() + int(tok.get("expires_in", 7200)) - 120)
+               expires=_until(tok, 7200, 120))
     _put(acc)
     return acc["access_token"]
 
 
 def _tt_post(acc, path_, body, what):
     return _tt(httpx.post(f"{TT}{path_}", json=body, timeout=60,
-                          headers={"Authorization": f"Bearer {_tt_token(acc)}", "Content-Type": "application/json; charset=UTF-8"}),
+                          headers={**_bearer(_tt_token(acc)), "Content-Type": "application/json; charset=UTF-8"}),
                what).get("data") or {}
 
 
@@ -794,6 +886,7 @@ def _tiktok_creator(acc) -> dict:
 # ClipVault Studio's visibility setting -> what TikTok calls it, best first
 TT_PRIVACY = {"public": ["PUBLIC_TO_EVERYONE", "FOLLOWER_OF_CREATOR", "MUTUAL_FOLLOW_FRIENDS"],
               "unlisted": ["MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR"], "private": ["SELF_ONLY"]}
+TT_LEVELS = ("PUBLIC_TO_EVERYONE", "FOLLOWER_OF_CREATOR", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY")
 
 
 def _tt_chunks(size: int) -> tuple:
@@ -803,28 +896,14 @@ def _tt_chunks(size: int) -> tuple:
     return 10_000_000, size // 10_000_000
 
 
-def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
-    info = _tiktok_creator(acc)
-    options = info.get("privacy_level_options") or ["SELF_ONLY"]
-    level = next((p for p in TT_PRIVACY.get(privacy, ["SELF_ONLY"]) if p in options), "SELF_ONLY" if "SELF_ONLY" in options else options[0])
+def _tt_source(path: Path):
+    """(size, chunk, count, the source_info TikTok's init calls want)."""
     size = path.stat().st_size
     chunk, count = _tt_chunks(size)
+    return size, chunk, count, {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}
 
-    def init(lv):
-        return _tt_post(acc, "/post/publish/video/init/", {
-            "post_info": {"title": caption[:2200], "privacy_level": lv, "disable_duet": False, "disable_comment": False,
-                          "disable_stitch": False, "video_cover_timestamp_ms": 1000},
-            "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}},
-            "Starting the TikTok post")
-    note = ""
-    try:
-        box = init(level)
-    except RuntimeError as e:
-        # A TikTok app that has not passed TikTok's review can only post privately: post privately, and say so.
-        if "unaudited" not in str(getattr(e, "code", "")) or level == "SELF_ONLY" or "SELF_ONLY" not in options:
-            raise
-        level, note = "SELF_ONLY", "Posted as private: this server's TikTok app hasn't passed TikTok's review yet."
-        box = init(level)
+
+def _tt_send(box: dict, path: Path, size: int, chunk: int, count: int):
     with path.open("rb") as f:
         for n in range(count):
             first = n * chunk
@@ -834,25 +913,57 @@ def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
                 "Content-Type": "video/mp4", "Content-Length": str(len(part)), "Content-Range": f"bytes {first}-{last}/{size}"})
             if r.status_code not in (200, 201, 206):
                 raise RuntimeError(f"Uploading to TikTok failed ({r.status_code}): {r.text[:200]}")
-    for _ in range(120):
-        st = _tt_post(acc, "/post/publish/status/fetch/", {"publish_id": box["publish_id"]}, "Checking the TikTok post")
-        if st.get("status") == "PUBLISH_COMPLETE":
-            break
+
+
+def _tt_wait(acc, publish_id: str, done: tuple, timeout_message: str = "TikTok took too long with the video.") -> dict:
+    def step():
+        st = _tt_post(acc, "/post/publish/status/fetch/", {"publish_id": publish_id}, "Checking the TikTok post")
         if st.get("status") == "FAILED":
             raise RuntimeError(f"TikTok did not publish the video: {st.get('fail_reason') or 'no reason given'}")
-        time.sleep(5)
-    else:
-        raise RuntimeError("TikTok took too long to publish the video.")
+        return st.get("status") in done, st
+
+    return _wait(120, 5, step, timeout_message)
+
+
+def _tt_result(box: dict, st: dict, info: dict):
     ids = st.get("publicaly_available_post_id") or st.get("publicly_available_post_id") or []
     user = info.get("creator_username") or ""
     url = f"https://www.tiktok.com/@{user}/video/{ids[0]}" if ids and user else ""
-    if note:
-        acc["detail"] = "Posts are private until this server's TikTok app is reviewed"
-        _put(acc)
     return str(ids[0]) if ids else box["publish_id"], url
 
 
-TT_LEVELS = ("PUBLIC_TO_EVERYONE", "FOLLOWER_OF_CREATOR", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY")
+def _tt_unaudited(e) -> bool:
+    return "unaudited" in str(getattr(e, "code", ""))
+
+
+def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
+    info = _tiktok_creator(acc)
+    options = info.get("privacy_level_options") or ["SELF_ONLY"]
+    level = next((p for p in TT_PRIVACY.get(privacy, ["SELF_ONLY"]) if p in options),
+                 "SELF_ONLY" if "SELF_ONLY" in options else options[0])
+    size, chunk, count, source = _tt_source(path)
+
+    def init(lv):
+        return _tt_post(acc, "/post/publish/video/init/", {
+            "post_info": {"title": caption[:2200], "privacy_level": lv, "disable_duet": False, "disable_comment": False,
+                          "disable_stitch": False, "video_cover_timestamp_ms": 1000},
+            "source_info": source}, "Starting the TikTok post")
+
+    note = ""
+    try:
+        box = init(level)
+    except RuntimeError as e:
+        # A TikTok app that has not passed TikTok's review can only post privately: post privately, and say so.
+        if not _tt_unaudited(e) or level == "SELF_ONLY" or "SELF_ONLY" not in options:
+            raise
+        level, note = "SELF_ONLY", "Posted as private: this server's TikTok app hasn't passed TikTok's review yet."
+        box = init(level)
+    _tt_send(box, path, size, chunk, count)
+    st = _tt_wait(acc, box["publish_id"], ("PUBLISH_COMPLETE",), "TikTok took too long to publish the video.")
+    if note:
+        acc["detail"] = "Posts are private until this server's TikTok app is reviewed"
+        _put(acc)
+    return _tt_result(box, st, info)
 
 
 def tiktok_info(aid) -> dict:
@@ -888,38 +999,12 @@ def tiktok_choices(raw):
     return out
 
 
-def _tt_send(box: dict, path: Path, size: int, chunk: int, count: int):
-    with path.open("rb") as f:
-        for n in range(count):
-            first = n * chunk
-            last = size - 1 if n == count - 1 else first + chunk - 1
-            part = f.read(last - first + 1)
-            r = httpx.put(box["upload_url"], content=part, timeout=900, headers={
-                "Content-Type": "video/mp4", "Content-Length": str(len(part)), "Content-Range": f"bytes {first}-{last}/{size}"})
-            if r.status_code not in (200, 201, 206):
-                raise RuntimeError(f"Uploading to TikTok failed ({r.status_code}): {r.text[:200]}")
-
-
-def _tt_wait(acc, publish_id: str, done: tuple) -> dict:
-    for _ in range(120):
-        st = _tt_post(acc, "/post/publish/status/fetch/", {"publish_id": publish_id}, "Checking the TikTok post")
-        if st.get("status") in done:
-            return st
-        if st.get("status") == "FAILED":
-            raise RuntimeError(f"TikTok did not publish the video: {st.get('fail_reason') or 'no reason given'}")
-        time.sleep(5)
-    raise RuntimeError("TikTok took too long with the video.")
-
-
 def tiktok_draft(acc, path: Path):
     """The clip sent to the person's TikTok inbox: they finish it (words, who can see it) and post it in TikTok."""
     if "video.upload" not in acc.get("scopes", ""):
         raise ValueError("Connect this TikTok account again (Settings, Connected apps) so clips can go to its drafts.")
-    size = path.stat().st_size
-    chunk, count = _tt_chunks(size)
-    box = _tt_post(acc, "/post/publish/inbox/video/init/", {
-        "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}},
-        "Sending the clip to TikTok")
+    size, chunk, count, source = _tt_source(path)
+    box = _tt_post(acc, "/post/publish/inbox/video/init/", {"source_info": source}, "Sending the clip to TikTok")
     _tt_send(box, path, size, chunk, count)
     _tt_wait(acc, box["publish_id"], ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"))
     return box["publish_id"], ""
@@ -935,8 +1020,7 @@ def tiktok_direct(acc, path: Path, choices: dict):
     from . import media
     if most and media.probe(path)["duration"] > most + 0.5:
         raise ValueError(f"This TikTok account can post videos up to {int(most)} seconds. Make the clip shorter.")
-    size = path.stat().st_size
-    chunk, count = _tt_chunks(size)
+    size, chunk, count, source = _tt_source(path)
     try:
         box = _tt_post(acc, "/post/publish/video/init/", {
             "post_info": {"title": choices["title"], "privacy_level": level,
@@ -945,30 +1029,21 @@ def tiktok_direct(acc, path: Path, choices: dict):
                           "disable_stitch": not choices["stitch"] or bool(info.get("stitch_disabled")),
                           "brand_organic_toggle": choices["own_brand"], "brand_content_toggle": choices["branded"],
                           "video_cover_timestamp_ms": 1000},
-            "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}},
-            "Starting the TikTok post")
+            "source_info": source}, "Starting the TikTok post")
     except RuntimeError as e:
-        if "unaudited" in str(getattr(e, "code", "")):
+        if _tt_unaudited(e):
             raise ValueError("This server's TikTok app hasn't passed TikTok's review yet, so it can only post as "
                              "Only you. Choose Only you, or post this clip again with Send to my drafts.")
         raise
     _tt_send(box, path, size, chunk, count)
     st = _tt_wait(acc, box["publish_id"], ("PUBLISH_COMPLETE",))
-    ids = st.get("publicaly_available_post_id") or st.get("publicly_available_post_id") or []
-    user = info.get("creator_username") or ""
-    url = f"https://www.tiktok.com/@{user}/video/{ids[0]}" if ids and user else ""
-    return str(ids[0]) if ids else box["publish_id"], url
+    return _tt_result(box, st, info)
 
 
 def _fit(text: str, n: int) -> str:
     """The post text cut to what the network allows, ending on "…" when shortened."""
     text = (text or "").strip()
-    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
-
-
-def _public_link_ok() -> bool:
-    """Can a platform fetch a clip from this server? Only from a public https address."""
-    return config.PUBLIC_URL.startswith("https://") and not any(h in config.PUBLIC_URL for h in ("localhost", "127.0.0.1", "[::1]", ".local", ".test"))
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
 
 
 # ------------------------------------------------------------------ X (OAuth 2.0 with PKCE, v2 media upload)
@@ -986,13 +1061,11 @@ def _x_finish(code: str, verifier: str) -> dict:
     scope = str(tok.get("scope", ""))
     if "tweet.write" not in scope or not ("media" in scope.split() or "media.write" in scope.split()):
         raise ValueError("ClipVault Studio needs permission to post and upload videos. Connect again and allow both.")
-    me = _check(httpx.get(f"{XAPI}/users/me", headers={"Authorization": f"Bearer {tok['access_token']}"}, timeout=30),
+    me = _check(httpx.get(f"{XAPI}/users/me", headers=_bearer(tok["access_token"]), timeout=30),
                 "Reading the X account").json().get("data") or {}
-    acc = {"id": f"x_{me['id']}", "platform": "twitter", "name": "@" + me.get("username", "account"), "added": time.time(),
-           "user_id": str(me["id"]), "username": me.get("username", ""), "access_token": tok["access_token"],
-           "refresh_token": tok.get("refresh_token", ""), "expires": time.time() + int(tok.get("expires_in", 7200)) - 120}
-    _put(acc)
-    return acc
+    return _save({"id": f"x_{me['id']}", "platform": "twitter", "name": "@" + me.get("username", "account"), "added": time.time(),
+                  "user_id": str(me["id"]), "username": me.get("username", ""), "access_token": tok["access_token"],
+                  "refresh_token": tok.get("refresh_token", ""), "expires": _until(tok, 7200, 120)})
 
 
 def _x_token(acc) -> str:
@@ -1003,7 +1076,7 @@ def _x_token(acc) -> str:
     tok = _x_tokens({"grant_type": "refresh_token", "refresh_token": acc["refresh_token"]})
     # X hands out a new refresh token each time and retires the old one: keep the new one straight away
     acc.update(access_token=tok["access_token"], refresh_token=tok.get("refresh_token", acc["refresh_token"]),
-               expires=time.time() + int(tok.get("expires_in", 7200)) - 120)
+               expires=_until(tok, 7200, 120))
     _put(acc)
     return acc["access_token"]
 
@@ -1011,39 +1084,40 @@ def _x_token(acc) -> str:
 X_CHUNK = 4 * 1024 * 1024        # X takes pieces of up to 8 MB; 4 MB keeps each request quick
 
 
-def x_upload(acc, path: Path, text: str):
-    """A video post on X: the file goes up in pieces, X processes it, then the post is made with it."""
-    auth = {"Authorization": f"Bearer {_x_token(acc)}"}
-    size = path.stat().st_size
-    box = _check(httpx.post(f"{XAPI}/media/upload/initialize", json={"media_type": "video/mp4", "total_bytes": size,
-                                                                       "media_category": "tweet_video"},
-                            headers=auth, timeout=60), "Starting the X upload").json()
-    mid = str((box.get("data") or {}).get("id") or "")
-    if not mid:
-        raise RuntimeError("X didn't say where to upload the video.")
-    with path.open("rb") as f:
-        n = 0
-        while True:
-            part = f.read(X_CHUNK)
-            if not part:
-                break
-            _check(httpx.post(f"{XAPI}/media/upload/{mid}/append", data={"segment_index": str(n)},
-                              files={"media": ("clip.mp4", part, "application/octet-stream")}, headers=auth, timeout=300),
-                   "Uploading to X")
-            n += 1
+def _x_processing(auth: dict, mid: str):
+    """Wait until X has processed the uploaded video, asking as often as X suggests."""
     info = (_check(httpx.post(f"{XAPI}/media/upload/{mid}/finalize", headers=auth, timeout=60), "Finishing the X upload")
             .json().get("data") or {}).get("processing_info")
-    for _ in range(120):                      # X processes the video before it can be posted
+    for _ in range(120):
         if not info or info.get("state") == "succeeded":
-            break
+            return
         if info.get("state") == "failed":
             why = (info.get("error") or {}).get("message") if isinstance(info.get("error"), dict) else ""
             raise RuntimeError(f"X couldn't process the video{': ' + why if why else '.'}")
         time.sleep(max(1, min(30, int(info.get("check_after_secs") or 5))))
         info = (_check(httpx.get(f"{XAPI}/media/upload", params={"command": "STATUS", "media_id": mid}, headers=auth, timeout=30),
                        "Checking the X upload").json().get("data") or {}).get("processing_info")
-    else:
-        raise RuntimeError("X took too long to process the video.")
+    raise RuntimeError("X took too long to process the video.")
+
+
+def x_upload(acc, path: Path, text: str):
+    """A video post on X: the file goes up in pieces, X processes it, then the post is made with it."""
+    auth = _bearer(_x_token(acc))
+    box = _check(httpx.post(f"{XAPI}/media/upload/initialize",
+                            json={"media_type": "video/mp4", "total_bytes": path.stat().st_size,
+                                  "media_category": "tweet_video"},
+                            headers=auth, timeout=60), "Starting the X upload").json()
+    mid = str((box.get("data") or {}).get("id") or "")
+    if not mid:
+        raise RuntimeError("X didn't say where to upload the video.")
+    with path.open("rb") as f:
+        segment = 0
+        while part := f.read(X_CHUNK):
+            _check(httpx.post(f"{XAPI}/media/upload/{mid}/append", data={"segment_index": str(segment)},
+                              files={"media": ("clip.mp4", part, "application/octet-stream")}, headers=auth, timeout=300),
+                   "Uploading to X")
+            segment += 1
+    _x_processing(auth, mid)
     post = _check(httpx.post(f"{XAPI}/tweets", json={"text": _fit(text, 280), "media": {"media_ids": [mid]}},
                              headers=auth, timeout=60), "Posting on X").json().get("data") or {}
     pid = str(post.get("id") or "")
@@ -1053,25 +1127,28 @@ def x_upload(acc, path: Path, text: str):
 
 # ------------------------------------------------------------------ LinkedIn (OpenID sign-in, Videos and Posts APIs)
 def _li_headers(acc) -> dict:
-    return {"Authorization": f"Bearer {_li_token(acc)}", "LinkedIn-Version": config.LINKEDIN_VERSION,
+    return {**_bearer(_li_token(acc)), "LinkedIn-Version": config.LINKEDIN_VERSION,
             "X-Restli-Protocol-Version": "2.0.0"}
 
 
-def _linkedin_finish(code: str) -> dict:
+def _li_token_request(form: dict, what: str) -> dict:
     cid, secret = app_keys("linkedin")
-    tok = _check(httpx.post(f"{LI_AUTH}/accessToken", data={
-        "grant_type": "authorization_code", "code": code, "client_id": cid, "client_secret": secret,
-        "redirect_uri": redirect_for("linkedin")}, timeout=30), "LinkedIn sign-in").json()
+    return _check(httpx.post(f"{LI_AUTH}/accessToken", data={**form, "client_id": cid, "client_secret": secret},
+                             timeout=30), what).json()
+
+
+def _linkedin_finish(code: str) -> dict:
+    tok = _li_token_request({"grant_type": "authorization_code", "code": code,
+                             "redirect_uri": redirect_for("linkedin")}, "LinkedIn sign-in")
     if "w_member_social" not in str(tok.get("scope", "w_member_social")):
         raise ValueError("ClipVault Studio needs permission to post. Connect again and allow it.")
-    me = _check(httpx.get(f"{LI_API}/v2/userinfo", headers={"Authorization": f"Bearer {tok['access_token']}"}, timeout=30),
+    me = _check(httpx.get(f"{LI_API}/v2/userinfo", headers=_bearer(tok["access_token"]), timeout=30),
                 "Reading the LinkedIn profile").json()
-    until = time.time() + int(tok.get("expires_in", 5184000)) - 3600
-    acc = {"id": f"li_{me['sub']}", "platform": "linkedin", "name": me.get("name") or "LinkedIn profile", "added": time.time(),
-           "urn": f"urn:li:person:{me['sub']}", "access_token": tok["access_token"], "refresh_token": tok.get("refresh_token", ""),
-           "expires": until, "detail": "Connect again by " + time.strftime("%d %b %Y", time.localtime(until))}
-    _put(acc)
-    return acc
+    until = _until(tok, 5184000, 3600)
+    return _save({"id": f"li_{me['sub']}", "platform": "linkedin", "name": me.get("name") or "LinkedIn profile",
+                  "added": time.time(), "urn": f"urn:li:person:{me['sub']}", "access_token": tok["access_token"],
+                  "refresh_token": tok.get("refresh_token", ""), "expires": until,
+                  "detail": "Connect again by " + time.strftime("%d %b %Y", time.localtime(until))})
 
 
 def _li_token(acc) -> str:
@@ -1081,12 +1158,10 @@ def _li_token(acc) -> str:
         # LinkedIn gives ordinary apps a 60-day sign-in with no way to renew it in the background
         raise RuntimeError("The LinkedIn sign-in has ended (LinkedIn makes it last 60 days). Connect LinkedIn again in "
                            "Settings, Connected apps, then retry.")
-    cid, secret = app_keys("linkedin")
-    tok = _check(httpx.post(f"{LI_AUTH}/accessToken", data={"grant_type": "refresh_token", "refresh_token": acc["refresh_token"],
-                                                            "client_id": cid, "client_secret": secret}, timeout=30),
-                 "Refreshing the LinkedIn sign-in").json()
-    until = time.time() + int(tok.get("expires_in", 5184000)) - 3600
-    acc.update(access_token=tok["access_token"], refresh_token=tok.get("refresh_token", acc["refresh_token"]), expires=until)
+    tok = _li_token_request({"grant_type": "refresh_token", "refresh_token": acc["refresh_token"]},
+                            "Refreshing the LinkedIn sign-in")
+    acc.update(access_token=tok["access_token"], refresh_token=tok.get("refresh_token", acc["refresh_token"]),
+               expires=_until(tok, 5184000, 3600))
     _put(acc)
     return acc["access_token"]
 
@@ -1100,16 +1175,8 @@ def _li_text(text: str) -> str:
     return _LITTLE.sub(r"\\\1", _fit(text, 2900))
 
 
-def linkedin_upload(acc, path: Path, text: str, title: str):
-    """A video post on the member's own LinkedIn profile."""
-    h = _li_headers(acc)
-    size = path.stat().st_size
-    init = _check(httpx.post(f"{LI_API}/rest/videos", params={"action": "initializeUpload"}, headers=h, timeout=60, json={
-        "initializeUploadRequest": {"owner": acc["urn"], "fileSizeBytes": size, "uploadCaptions": False, "uploadThumbnail": False}}),
-        "Starting the LinkedIn upload").json().get("value") or {}
-    video, steps = init.get("video"), init.get("uploadInstructions") or []
-    if not video or not steps:
-        raise RuntimeError("LinkedIn didn't say where to upload the video.")
+def _li_send_parts(path: Path, steps: list) -> list:
+    """Upload each part LinkedIn asked for, returning the etags it answers with."""
     tags = []
     with path.open("rb") as f:
         for st in steps:
@@ -1120,19 +1187,32 @@ def linkedin_upload(acc, path: Path, text: str, title: str):
             if r.status_code >= 400:
                 raise RuntimeError(f"Uploading to LinkedIn failed ({r.status_code}).")
             tags.append(r.headers.get("etag", ""))
+    return tags
+
+
+def linkedin_upload(acc, path: Path, text: str, title: str):
+    """A video post on the member's own LinkedIn profile."""
+    h = _li_headers(acc)
+    init = _check(httpx.post(f"{LI_API}/rest/videos", params={"action": "initializeUpload"}, headers=h, timeout=60, json={
+        "initializeUploadRequest": {"owner": acc["urn"], "fileSizeBytes": path.stat().st_size,
+                                    "uploadCaptions": False, "uploadThumbnail": False}}),
+        "Starting the LinkedIn upload").json().get("value") or {}
+    video, steps = init.get("video"), init.get("uploadInstructions") or []
+    if not video or not steps:
+        raise RuntimeError("LinkedIn didn't say where to upload the video.")
+    tags = _li_send_parts(path, steps)
     _check(httpx.post(f"{LI_API}/rest/videos", params={"action": "finalizeUpload"}, headers=h, timeout=60, json={
         "finalizeUploadRequest": {"video": video, "uploadToken": init.get("uploadToken", ""), "uploadedPartIds": tags}}),
         "Finishing the LinkedIn upload")
-    for _ in range(120):                      # LinkedIn processes the video before it can be posted
+
+    def available():
         st = _check(httpx.get(f"{LI_API}/rest/videos/{quote(video, safe='')}", headers=h, timeout=30),
                     "Checking the LinkedIn upload").json()
-        if st.get("status") == "AVAILABLE":
-            break
         if st.get("status") == "PROCESSING_FAILED":
             raise RuntimeError(f"LinkedIn couldn't process the video: {st.get('processingFailureReason') or 'no reason given'}")
-        time.sleep(5)
-    else:
-        raise RuntimeError("LinkedIn took too long to process the video.")
+        return st.get("status") == "AVAILABLE", None
+
+    _wait(120, 5, available, "LinkedIn took too long to process the video.")
     r = _check(httpx.post(f"{LI_API}/rest/posts", headers=h, timeout=60, json={
         "author": acc["urn"], "commentary": _li_text(text), "visibility": "PUBLIC",
         "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": [], "thirdPartyDistributionChannels": []},
@@ -1153,16 +1233,14 @@ def _threads_finish(code: str) -> dict:
                   "Keeping the Threads sign-in").json()
     uid = str(short.get("user_id") or "")
     me = _check(httpx.get(f"{TH}/v1.0/{uid or 'me'}", params={"fields": "id,username"},
-                          headers={"Authorization": f"Bearer {long['access_token']}"}, timeout=30), "Reading the Threads profile").json()
+                          headers=_bearer(long["access_token"]), timeout=30), "Reading the Threads profile").json()
     uid = str(me.get("id") or uid)
-    acc = {"id": f"th_{uid}", "platform": "threads", "name": "@" + (me.get("username") or "threads"), "added": time.time(),
-           "user_id": uid, "token": long["access_token"], "token_time": time.time()}
-    _put(acc)
-    return acc
+    return _save({"id": f"th_{uid}", "platform": "threads", "name": "@" + (me.get("username") or "threads"),
+                  "added": time.time(), "user_id": uid, "token": long["access_token"], "token_time": time.time()})
 
 
 def _th_token(acc) -> str:
-    if time.time() - acc.get("token_time", 0) > 7 * 86400:      # tokens last 60 days; renewed weekly so they never lapse
+    if time.time() - acc.get("token_time", 0) > _WEEK:      # tokens last 60 days; renewed weekly so they never lapse
         try:
             r = _check(httpx.get(f"{TH}/refresh_access_token", params={"grant_type": "th_refresh_token", "access_token": acc["token"]},
                                  timeout=30), "Refreshing").json()
@@ -1183,22 +1261,21 @@ def threads_upload(acc, path: Path, text: str, job_id: str):
     if not _public_link_ok():
         raise RuntimeError("Threads fetches the clip from this server, so ClipVault Studio needs a public https address "
                            "(CLIPVAULT_STUDIO_PUBLIC_URL).")
-    auth = {"Authorization": f"Bearer {_th_token(acc)}"}
+    auth = _bearer(_th_token(acc))
     uid = acc["user_id"]
     box = _check(httpx.post(f"{TH}/v1.0/{uid}/threads", data={"media_type": "VIDEO", "video_url": clip_link(job_id, path.name),
                                                               "text": _fit(text, 500)}, headers=auth, timeout=60),
                  "Starting the Threads post").json()
-    for _ in range(60):
-        time.sleep(10)
+
+    def processed():
         st = _check(httpx.get(f"{TH}/v1.0/{box['id']}", params={"fields": "status,error_message"}, headers=auth, timeout=30),
                     "Checking the Threads post").json()
-        if st.get("status") in ("FINISHED", "PUBLISHED"):
-            break
         if st.get("status") in ("ERROR", "EXPIRED"):
             why = st.get("error_message") or st["status"]
             raise RuntimeError(TH_REASONS.get(why) or f"Threads didn't accept the video ({why}).")
-    else:
-        raise RuntimeError("Threads took too long to process the video.")
+        return st.get("status") in ("FINISHED", "PUBLISHED"), None
+
+    _wait(60, 10, processed, "Threads took too long to process the video.", sleep_first=True)
     pub = _check(httpx.post(f"{TH}/v1.0/{uid}/threads_publish", data={"creation_id": box["id"]}, headers=auth, timeout=60),
                  "Publishing on Threads").json()
     link = ""

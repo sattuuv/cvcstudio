@@ -1,76 +1,115 @@
-"""The "Live now" page: who is live on Twitch right now, a list of famous streamers, and a search.
+"""The "Live now" page: who is streaming, the famous-streamer list, and search.
 
-Everything comes from the platforms' public endpoints, free and without an account: the same Twitch web API that
-already tells us whether a creator is live, and Kick's public channel API. Answers are shared by every user for a
-minute or two, so a thousand people on this page still ask Twitch once. Pictures are passed through this server,
-since the app only shows pictures from its own address."""
+Data comes from the platforms' public endpoints — Twitch's web GraphQL (the
+same one profiles.py uses to tell whether a creator is live) and Kick's public
+channel API — so no account or key is needed. Answers are cached and shared
+by every user: a thousand people opening this page still ask Twitch once.
+Where a stale answer exists it is served immediately while a fresh one is
+fetched in the background, so nobody waits on the platforms.
+
+Pictures are proxied through this server (the app only shows pictures from
+its own address), shrunk to the size they are displayed at, and only ever
+fetched from the platforms' own image hosts — this module is the allowlist
+that keeps the picture route from becoming an open proxy.
+"""
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import parse_qs, quote, urlparse
 
 from . import profiles
 
 GQL = "https://gql.twitch.tv/gql"
 TOP_FOR = 120          # seconds the "live right now" list is reused
 FAMOUS_FOR = 120       # seconds the famous list's live state is reused
-SEARCH_FOR = 300
+SEARCH_FOR = 300       # seconds a search answer is reused
 
-# Categories that are not a game. "Gaming" leaves these out.
-NOT_GAMING = {"just chatting", "irl", "special events", "music", "art", "asmr", "talk shows & podcasts", "sports",
-              "pools, hot tubs, and beaches", "travel & outdoors", "food & drink", "makers & crafting", "politics",
-              "software and game development", "science & technology", "animals, aquariums, and zoos", "slots",
-              "fitness & health", "beauty & body art", "dj", "djs", "co-working & studying", "virtual casino",
-              "always on", "crypto", "watch parties"}
-LANGS = {"en": "English", "es": "Spanish", "pt": "Portuguese", "de": "German", "fr": "French", "ru": "Russian",
-         "ja": "Japanese", "ko": "Korean", "it": "Italian", "tr": "Turkish", "ar": "Arabic", "hi": "Hindi", "any": "Any language"}
+# Twitch categories that are not a game; the "gaming" view leaves these out.
+NOT_GAMING = {'always on',
+ 'animals, aquariums, and zoos',
+ 'art',
+ 'asmr',
+ 'beauty & body art',
+ 'co-working & studying',
+ 'crypto',
+ 'dj',
+ 'djs',
+ 'fitness & health',
+ 'food & drink',
+ 'irl',
+ 'just chatting',
+ 'makers & crafting',
+ 'music',
+ 'politics',
+ 'pools, hot tubs, and beaches',
+ 'science & technology',
+ 'slots',
+ 'software and game development',
+ 'special events',
+ 'sports',
+ 'talk shows & podcasts',
+ 'travel & outdoors',
+ 'virtual casino',
+ 'watch parties'}
+LANGS = {'en': 'English',
+ 'es': 'Spanish',
+ 'pt': 'Portuguese',
+ 'de': 'German',
+ 'fr': 'French',
+ 'ru': 'Russian',
+ 'ja': 'Japanese',
+ 'ko': 'Korean',
+ 'it': 'Italian',
+ 'tr': 'Turkish',
+ 'ar': 'Arabic',
+ 'hi': 'Hindi',
+ 'any': 'Any language'}
 
-# Famous streamers. Each channel was checked by hand to be the person's own (not a fan or clip account).
-# Platforms are listed with the one they stream on most first; ClipVault Studio watches all of them.
-FAMOUS = [
-    ("Kai Cenat", "celebs", {"twitch": "kaicenat"}),
-    ("IShowSpeed", "celebs", {"youtube": "@IShowSpeed", "twitch": "ishowspeed"}),
-    ("Adin Ross", "celebs", {"kick": "adinross", "twitch": "adinross"}),
-    ("Marlon", "celebs", {"twitch": "marlon"}),
-    ("Fanum", "celebs", {"twitch": "fanum"}),
-    ("Duke Dennis", "celebs", {"twitch": "duke"}),
-    ("Agent 00", "celebs", {"twitch": "agent00"}),
-    ("PlaqueBoyMax", "celebs", {"twitch": "plaqueboymax"}),
-    ("Jynxzi", "celebs", {"twitch": "jynxzi"}),
-    ("Lacy", "celebs", {"twitch": "lacy"}),
-    ("Silky", "celebs", {"twitch": "silky"}),
-    ("JasonTheWeen", "celebs", {"twitch": "jasontheween"}),
-    ("RayAsianBoy", "celebs", {"twitch": "rayasianboy"}),
-    ("BruceDropEmOff", "celebs", {"twitch": "brucedropemoff"}),
-    ("DDG", "celebs", {"twitch": "ddg"}),
-    ("StableRonaldo", "celebs", {"twitch": "stableronaldo"}),
-    ("CaseOh", "celebs", {"twitch": "caseoh_"}),
-    ("N3on", "celebs", {"kick": "n3on", "twitch": "n3on"}),
-    ("xQc", "chatting", {"kick": "xqc", "twitch": "xqc"}),
-    ("HasanAbi", "chatting", {"twitch": "hasanabi"}),
-    ("Asmongold", "chatting", {"twitch": "zackrawrr"}),
-    ("Pokimane", "chatting", {"twitch": "pokimane"}),
-    ("Emiru", "chatting", {"twitch": "emiru"}),
-    ("Mizkif", "chatting", {"twitch": "mizkif"}),
-    ("Sykkuno", "chatting", {"twitch": "sykkuno"}),
-    ("ExtraEmily", "chatting", {"twitch": "extraemily"}),
-    ("Ninja", "gaming", {"twitch": "ninja"}),
-    ("Tfue", "gaming", {"twitch": "tfue"}),
-    ("shroud", "gaming", {"twitch": "shroud"}),
-    ("summit1g", "gaming", {"twitch": "summit1g"}),
-    ("TimTheTatman", "gaming", {"twitch": "timthetatman"}),
-    ("NICKMERCS", "gaming", {"twitch": "nickmercs"}),
-    ("Clix", "gaming", {"twitch": "clix"}),
-    ("Bugha", "gaming", {"twitch": "bugha"}),
-    ("TenZ", "gaming", {"twitch": "tenz"}),
-    ("Tarik", "gaming", {"twitch": "tarik"}),
-    ("Quackity", "gaming", {"twitch": "quackity"}),
-    ("moistcr1tikal", "gaming", {"twitch": "moistcr1tikal"}),
-]
-GROUPS = {"celebs": "Streamer celebs", "chatting": "Just chatting", "gaming": "Gaming"}
+# Famous streamers, each channel checked by hand to be the person's own (not
+# a fan or clip account). Platforms are listed main-first; all are watched.
+FAMOUS = [('Kai Cenat', 'celebs', {'twitch': 'kaicenat'}),
+ ('IShowSpeed', 'celebs', {'youtube': '@IShowSpeed', 'twitch': 'ishowspeed'}),
+ ('Adin Ross', 'celebs', {'kick': 'adinross', 'twitch': 'adinross'}),
+ ('Marlon', 'celebs', {'twitch': 'marlon'}),
+ ('Fanum', 'celebs', {'twitch': 'fanum'}),
+ ('Duke Dennis', 'celebs', {'twitch': 'duke'}),
+ ('Agent 00', 'celebs', {'twitch': 'agent00'}),
+ ('PlaqueBoyMax', 'celebs', {'twitch': 'plaqueboymax'}),
+ ('Jynxzi', 'celebs', {'twitch': 'jynxzi'}),
+ ('Lacy', 'celebs', {'twitch': 'lacy'}),
+ ('Silky', 'celebs', {'twitch': 'silky'}),
+ ('JasonTheWeen', 'celebs', {'twitch': 'jasontheween'}),
+ ('RayAsianBoy', 'celebs', {'twitch': 'rayasianboy'}),
+ ('BruceDropEmOff', 'celebs', {'twitch': 'brucedropemoff'}),
+ ('DDG', 'celebs', {'twitch': 'ddg'}),
+ ('StableRonaldo', 'celebs', {'twitch': 'stableronaldo'}),
+ ('CaseOh', 'celebs', {'twitch': 'caseoh_'}),
+ ('N3on', 'celebs', {'kick': 'n3on', 'twitch': 'n3on'}),
+ ('xQc', 'chatting', {'kick': 'xqc', 'twitch': 'xqc'}),
+ ('HasanAbi', 'chatting', {'twitch': 'hasanabi'}),
+ ('Asmongold', 'chatting', {'twitch': 'zackrawrr'}),
+ ('Pokimane', 'chatting', {'twitch': 'pokimane'}),
+ ('Emiru', 'chatting', {'twitch': 'emiru'}),
+ ('Mizkif', 'chatting', {'twitch': 'mizkif'}),
+ ('Sykkuno', 'chatting', {'twitch': 'sykkuno'}),
+ ('ExtraEmily', 'chatting', {'twitch': 'extraemily'}),
+ ('Ninja', 'gaming', {'twitch': 'ninja'}),
+ ('Tfue', 'gaming', {'twitch': 'tfue'}),
+ ('shroud', 'gaming', {'twitch': 'shroud'}),
+ ('summit1g', 'gaming', {'twitch': 'summit1g'}),
+ ('TimTheTatman', 'gaming', {'twitch': 'timthetatman'}),
+ ('NICKMERCS', 'gaming', {'twitch': 'nickmercs'}),
+ ('Clix', 'gaming', {'twitch': 'clix'}),
+ ('Bugha', 'gaming', {'twitch': 'bugha'}),
+ ('TenZ', 'gaming', {'twitch': 'tenz'}),
+ ('Tarik', 'gaming', {'twitch': 'tarik'}),
+ ('Quackity', 'gaming', {'twitch': 'quackity'}),
+ ('moistcr1tikal', 'gaming', {'twitch': 'moistcr1tikal'})]
+GROUPS = {'celebs': 'Streamer celebs', 'chatting': 'Just chatting', 'gaming': 'Gaming'}
 
-_cache: dict = {}            # key -> (when, value)
-_locks: dict = {}
+_cache: dict = {}      # key -> (fetched at, value), shared by every user
+_locks: dict = {}      # key -> lock, so one fetch per key runs at a time
 _lock = threading.Lock()
 _pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="discover")
 
@@ -83,149 +122,219 @@ def url_for(platform: str, handle: str) -> str:
     return "https://www.youtube.com/" + handle
 
 
+# ------------------------------------------------------------------ shared cache
 def _shared(key, ttl, fn, stale_ok=False):
-    """fn(), worked out once for everyone and reused for `ttl` seconds. If the platform fails, the last answer
-    (even an old one) is better than an error. With stale_ok, an out-of-date answer is handed back at once while a
-    fresh one is worked out in the background, so nobody waits for the platforms (the famous list takes seconds)."""
+    """``fn()`` computed once for everyone and reused for ``ttl`` seconds.
+
+    If the platform fails, the last answer — even an old one — beats an
+    error. With ``stale_ok``, an out-of-date answer is returned at once and
+    refreshed in the background (the famous list takes seconds to rebuild).
+    Other modules (campaigns, rising) share this cache too.
+    """
     got = _cache.get(key)
     if got and time.time() - got[0] < ttl:
         return got[1]
     with _lock:
-        lk = _locks.setdefault(key, threading.Lock())
+        key_lock = _locks.setdefault(key, threading.Lock())
     if got and stale_ok:
         def refresh():
-            if lk.acquire(blocking=False):
+            if key_lock.acquire(blocking=False):
                 try:
                     _cache[key] = (time.time(), fn())
-                except Exception:  # noqa: BLE001 - the old answer stays until the next try
+                except Exception:  # noqa: BLE001 - the old answer stands
                     pass
                 finally:
-                    lk.release()
+                    key_lock.release()
         _pool.submit(refresh)
         return got[1]
-    with lk:
+    with key_lock:
         got = _cache.get(key)
         if got and time.time() - got[0] < ttl:
             return got[1]
         try:
-            val = fn()
+            value = fn()
         except Exception:  # noqa: BLE001
             if got:
                 return got[1]
             raise
-        _cache[key] = (time.time(), val)
-        if len(_cache) > 400:
-            for k in [k for k, v in list(_cache.items()) if time.time() - v[0] > SEARCH_FOR]:
-                _cache.pop(k, None)
-                _locks.pop(k, None)
-        return val
+        _cache[key] = (time.time(), value)
+        if len(_cache) > 400:      # searches are the unbounded part; sweep them
+            for old in [k for k, v in list(_cache.items()) if time.time() - v[0] > SEARCH_FOR]:
+                _cache.pop(old, None)
+                _locks.pop(old, None)
+        return value
 
 
 def _gql(query: str, variables: dict) -> dict:
+    """One Twitch GraphQL call. Raises on transport or GraphQL errors so the
+    cache above can fall back to its last good answer."""
     import httpx
-    r = httpx.post(GQL, json={"query": query, "variables": variables},
-                   headers={"Client-ID": profiles._TWITCH_WEB, **profiles.UA}, timeout=10)
-    r.raise_for_status()
-    d = r.json() or {}
-    if d.get("errors") and not d.get("data"):
-        raise ValueError(str(d["errors"])[:200])
-    return d.get("data") or {}
+    reply = httpx.post(GQL, json={"query": query, "variables": variables},
+                       headers={"Client-ID": profiles._TWITCH_WEB, **profiles.UA}, timeout=10)
+    reply.raise_for_status()
+    payload = reply.json() or {}
+    if payload.get("errors") and not payload.get("data"):
+        raise ValueError(str(payload["errors"])[:200])
+    return payload.get("data") or {}
 
 
-SIZES = (160, 640)          # widths a picture is shrunk to: a logo, a cover
-# picture servers this server will pass pictures on from: the streaming platforms, and Content Rewards' campaign art
-IMG_HOSTS = profiles.PIC_HOSTS + ("crusercontent.com", "i.ytimg.com")   # i.ytimg.com: video thumbnails (Rising now)
+# ------------------------------------------------------------------ pictures
+SIZES = (160, 640)     # widths pictures are shrunk to: a logo, a cover
+# Hosts this server will pass pictures on from: the streaming platforms, plus
+# Content Rewards campaign art and YouTube thumbnails (Rising now).
+IMG_HOSTS = profiles.PIC_HOSTS + ("crusercontent.com", "i.ytimg.com")
+MAX_SOURCE = 4_000_000
+_MAX_PIXELS = 40_000_000   # a small file can still claim enormous dimensions
+
+_raw: dict = {}        # "yt:<handle>" -> (until, (bytes, type)) from channel lookups
+_imgs: dict = {}       # (address, width) -> (fetched at, (bytes, type))
 
 
 def pic(url: str, w: int = 160) -> str:
-    """The app's address for a picture on Twitch's or Kick's image servers ("" for anything else)."""
-    from urllib.parse import quote, urlparse
-    u = urlparse(url or "")
+    """This app's address for a picture on an allowed image host, else "".
+    ``yt:`` addresses name a YouTube picture already fetched during lookup."""
+    url = url or ""
     if url.startswith("yt:"):
         return f"/api/discover/img?u={quote(url, safe='')}&w={w}"
-    return f"/api/discover/img?u={quote(url, safe='')}&w={w}" if u.scheme == "https" and u.hostname in IMG_HOSTS else ""
+    parsed = urlparse(url)
+    if parsed.scheme == "https" and parsed.hostname in IMG_HOSTS:
+        return f"/api/discover/img?u={quote(url, safe='')}&w={w}"
+    return ""
 
 
-_raw: dict = {}              # "yt:<handle>" -> (until, (bytes, type)): pictures read while looking up a YouTube channel
-_imgs: dict = {}             # (address, width) -> (when, (bytes, type))
-MAX_SOURCE = 4_000_000
+class _TooManyPixels(Exception):
+    pass
 
 
 def _shrink(data: bytes, w: int):
     import io
     from PIL import Image
-    im = Image.open(io.BytesIO(data))
-    im.load()
-    if im.width > w:
-        im = im.resize((w, max(1, round(im.height * w / im.width))), Image.LANCZOS)
-    if im.mode not in ("RGB", "RGBA"):
-        im = im.convert("RGBA" if "A" in im.getbands() or im.mode == "P" else "RGB")
+    picture = Image.open(io.BytesIO(data))
+    if picture.width * picture.height > _MAX_PIXELS:
+        raise _TooManyPixels
+    picture.load()
+    if picture.width > w:
+        picture = picture.resize(
+            (w, max(1, round(picture.height * w / picture.width))), Image.LANCZOS)
+    if picture.mode not in ("RGB", "RGBA"):
+        picture = picture.convert(
+            "RGBA" if "A" in picture.getbands() or picture.mode == "P" else "RGB")
     out = io.BytesIO()
-    im.save(out, "WEBP", quality=80, method=4)
+    picture.save(out, "WEBP", quality=80, method=4)
     return out.getvalue(), "image/webp"
 
 
 def image(url: str, w: int = 160):
-    """(bytes, type) for a picture on the platforms' own image servers, shrunk to `w` wide and kept a while."""
-    from urllib.parse import urlparse
+    """(bytes, type) for a picture on an allowed host, shrunk to ``w`` wide
+    and kept a while, or None. Live preview pictures are kept only briefly
+    because they change every few minutes."""
     w = w if w in SIZES else SIZES[0]
     key = (url, w)
     got = _imgs.get(key)
-    if got and time.time() - got[0] < (300 if "previews-ttv" in url else 3600):   # live pictures change every few minutes
+    if got and time.time() - got[0] < (300 if "previews-ttv" in url else 3600):
         return got[1]
     if url.startswith("yt:"):
-        src = (_raw.get(url) or (0, None))[1]
+        source = (_raw.get(url) or (0, None))[1]
     else:
-        u = urlparse(url)
-        if u.scheme != "https" or (u.hostname or "") not in IMG_HOSTS:
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or (parsed.hostname or "") not in IMG_HOSTS:
             return None
         ctype, data = profiles._get(url, "image/*", MAX_SOURCE + 1)
-        # Twitch labels some pictures "binary/octet-stream": Pillow decides whether it is a picture, not the label
-        src = (data, ctype.split(";")[0].strip()) if len(data) <= MAX_SOURCE else None
-    if not src:
+        # Twitch labels some pictures "binary/octet-stream"; Pillow, not the
+        # label, decides whether this really is a picture.
+        source = (data, ctype.split(";")[0].strip()) if len(data) <= MAX_SOURCE else None
+    if not source:
         return None
     try:
-        out = _shrink(src[0], w)
-    except Exception:  # noqa: BLE001 - not a picture Pillow can read: send it as it came only if it says it's one
-        out = src if len(src[0]) <= profiles.MAX_PIC and src[1] in ("image/jpeg", "image/png", "image/webp", "image/gif") else None
+        out = _shrink(source[0], w)
+    except _TooManyPixels:
+        out = None
+    except Exception:  # noqa: BLE001 - unreadable picture: pass through only
+        # a small file that at least claims to be a common picture type
+        out = source if (len(source[0]) <= profiles.MAX_PIC and source[1] in
+                         ("image/jpeg", "image/png", "image/webp", "image/gif")) else None
     if out:
         _imgs[key] = (time.time(), out)
         if len(_imgs) > 600:
-            for k in sorted(_imgs, key=lambda k: _imgs[k][0])[:150]:
-                _imgs.pop(k, None)
+            for old in sorted(_imgs, key=lambda k: _imgs[k][0])[:150]:
+                _imgs.pop(old, None)
     return out
 
 
-# ------------------------------------------------------------------------------------------- live on Twitch now
-_STREAM = ("viewersCount title language game{displayName} previewImageURL(width:440,height:248) contentClassificationLabels{id} "
-           "broadcaster{login displayName profileImageURL(width:70) followers{totalCount}}")
+_warming = threading.Lock()
 
 
-def _stream_row(n: dict) -> dict:
-    b = n.get("broadcaster") or {}
-    login = (b.get("login") or "").lower()
-    return {"key": "twitch:" + login, "name": b.get("displayName") or login, "platform": "twitch",
-            "channels": {"twitch": url_for("twitch", login)}, "viewers": n.get("viewersCount") or 0,
-            "title": (n.get("title") or "").strip()[:140], "game": ((n.get("game") or {}).get("displayName") or ""),
-            "lang": (n.get("language") or "").lower(), "thumb": pic(n.get("previewImageURL") or "", 640),
-            "pic": pic(b.get("profileImageURL") or ""), "followers": ((b.get("followers") or {}).get("totalCount")),
-            "gated": bool(n.get("contentClassificationLabels"))}
+def _warm(addresses: list):
+    """Fetch and shrink pictures in the background, so the first person to
+    open the page does not wait for dozens of pictures one by one. One warm
+    run at a time; pictures already kept are skipped."""
+    def fetch_one(address):
+        try:
+            query = parse_qs(urlparse(address or "").query)
+            url = (query.get("u") or [""])[0]
+            width = int((query.get("w") or ["160"])[0])
+            if url and (url, width) not in _imgs:
+                image(url, width)
+        except Exception:  # noqa: BLE001 - warming is best effort
+            pass
+
+    def run():
+        if not _warming.acquire(blocking=False):
+            return
+        try:
+            todo = list(dict.fromkeys(a for a in addresses if a))
+            with ThreadPoolExecutor(max_workers=6, thread_name_prefix="discover-warm") as pool:
+                list(pool.map(fetch_one, todo))
+        finally:
+            _warming.release()
+
+    threading.Thread(target=run, daemon=True, name="discover-warm").start()
+
+
+# ------------------------------------------------------------------ live on Twitch
+_STREAM_FIELDS = (
+    "viewersCount title language game{displayName} "
+    "previewImageURL(width:440,height:248) contentClassificationLabels{id} "
+    "broadcaster{login displayName profileImageURL(width:70) followers{totalCount}}")
+
+
+def _stream_row(node: dict) -> dict:
+    broadcaster = node.get("broadcaster") or {}
+    login = (broadcaster.get("login") or "").lower()
+    return {
+        "key": "twitch:" + login,
+        "name": broadcaster.get("displayName") or login,
+        "platform": "twitch",
+        "channels": {"twitch": url_for("twitch", login)},
+        "viewers": node.get("viewersCount") or 0,
+        "title": (node.get("title") or "").strip()[:140],
+        "game": ((node.get("game") or {}).get("displayName") or ""),
+        "lang": (node.get("language") or "").lower(),
+        "thumb": pic(node.get("previewImageURL") or "", 640),
+        "pic": pic(broadcaster.get("profileImageURL") or ""),
+        "followers": ((broadcaster.get("followers") or {}).get("totalCount")),
+        "gated": bool(node.get("contentClassificationLabels")),
+    }
 
 
 def top_live(lang: str = "en", kind: str = "gaming", n: int = 24) -> list:
-    """The biggest live streams on Twitch right now."""
+    """The biggest live streams on Twitch right now, biggest first."""
     lang = lang if lang in LANGS else "en"
     kind = "all" if kind == "all" else "gaming"
 
-    def get():
-        opts = {"sort": "VIEWER_COUNT"}
+    def fetch():
+        options = {"sort": "VIEWER_COUNT"}
         if lang != "any":
-            opts["languages"] = [lang.upper()]
-        # Twitch hands out 30 at a time; two pages leave enough once the non-games are taken out
-        q = "query($o:StreamOptions,$a:Cursor){streams(first:30,after:$a,options:$o){edges{cursor node{%s}}}}" % _STREAM
+            options["languages"] = [lang.upper()]
+        # Twitch hands out 30 at a time; two pages leave enough once the
+        # non-games are taken out of the gaming view.
+        query = ("query($o:StreamOptions,$a:Cursor)"
+                 "{streams(first:30,after:$a,options:$o){edges{cursor node{%s}}}}"
+                 % _STREAM_FIELDS)
         rows, after = [], None
-        for _ in range(2 if kind == "gaming" else 1):
-            edges = ((_gql(q, {"o": opts, "a": after}).get("streams") or {}).get("edges")) or []
+        for _page in range(2 if kind == "gaming" else 1):
+            edges = ((_gql(query, {"o": options, "a": after}).get("streams") or {})
+                     .get("edges")) or []
             rows += [_stream_row(e["node"]) for e in edges if e.get("node")]
             after = edges[-1].get("cursor") if edges else None
             if not after:
@@ -235,138 +344,148 @@ def top_live(lang: str = "en", kind: str = "gaming", n: int = 24) -> list:
         rows = rows[:n]
         _warm([r["thumb"] for r in rows] + [r["pic"] for r in rows])
         return rows
-    return _shared(f"top:{lang}:{kind}", TOP_FOR, get, stale_ok=True)
+
+    return _shared(f"top:{lang}:{kind}", TOP_FOR, fetch, stale_ok=True)
 
 
 GTA_GAMES = ("Grand Theft Auto VI", "Grand Theft Auto V")
 
 
 def game_live(games=GTA_GAMES, n: int = 30) -> list:
-    """Everyone streaming these games on Twitch right now, biggest first (any language)."""
-    def get():
-        q = "query($n:String!){game(name:$n){streams(first:30){edges{node{%s}}}}}" % _STREAM
+    """Everyone streaming these games on Twitch right now, biggest first,
+    any language, each streamer once."""
+    def fetch():
+        query = "query($n:String!){game(name:$n){streams(first:30){edges{node{%s}}}}}" % _STREAM_FIELDS
         rows = []
-        for g in games:
-            edges = ((((_gql(q, {"n": g}).get("game") or {}).get("streams")) or {}).get("edges")) or []
+        for game in games:
+            edges = ((((_gql(query, {"n": game}).get("game") or {}).get("streams")) or {})
+                     .get("edges")) or []
             rows += [_stream_row(e["node"]) for e in edges if e.get("node")]
         seen, out = set(), []
-        for r in sorted(rows, key=lambda r: -(r["viewers"] or 0)):
-            if r["key"] not in seen:
-                seen.add(r["key"]); out.append(r)
+        for row in sorted(rows, key=lambda r: -(r["viewers"] or 0)):
+            if row["key"] not in seen:
+                seen.add(row["key"])
+                out.append(row)
         out = out[:n]
         _warm([r["thumb"] for r in out] + [r["pic"] for r in out])
         return out
-    return _shared("game:" + "|".join(games), TOP_FOR, get, stale_ok=True)
+
+    return _shared("game:" + "|".join(games), TOP_FOR, fetch, stale_ok=True)
 
 
-# ------------------------------------------------------------------------------------------- famous streamers
+# ------------------------------------------------------------------ famous streamers
 def _kick(slug: str) -> dict:
     import json
-    _, raw = profiles._get(f"https://kick.com/api/v2/channels/{slug}", "application/json")
-    d = json.loads(raw)
-    ls = d.get("livestream") or None
-    n = str(d.get("followers_count") or "").strip()
-    ob = d.get("offline_banner_image") or {}
-    return {"followers": int(n) if n.isdigit() else None, "pic": (d.get("user") or {}).get("profile_pic") or "",
-            "cover": ob.get("src") or (d.get("banner_image") or {}).get("url") or "",
-            "live": {"platform": "kick", "viewers": ls.get("viewer_count") or 0, "title": (ls.get("session_title") or "")[:140],
-                     "game": ((ls.get("categories") or [{}])[0] or {}).get("name") or "",
-                     "thumb": (ls.get("thumbnail") or {}).get("src") or (ls.get("thumbnail") or {}).get("url") or ""} if ls else None}
+    _ctype, raw = profiles._get(f"https://kick.com/api/v2/channels/{slug}", "application/json")
+    data = json.loads(raw)
+    stream = data.get("livestream") or None
+    followers = str(data.get("followers_count") or "").strip()
+    banner = data.get("offline_banner_image") or {}
+    live = None
+    if stream:
+        thumb = stream.get("thumbnail") or {}
+        live = {"platform": "kick", "viewers": stream.get("viewer_count") or 0,
+                "title": (stream.get("session_title") or "")[:140],
+                "game": ((stream.get("categories") or [{}])[0] or {}).get("name") or "",
+                "thumb": thumb.get("src") or thumb.get("url") or ""}
+    return {"followers": int(followers) if followers.isdigit() else None,
+            "pic": (data.get("user") or {}).get("profile_pic") or "",
+            "cover": banner.get("src") or (data.get("banner_image") or {}).get("url") or "",
+            "live": live}
 
 
 def _youtube(handle: str) -> dict:
     url = url_for("youtube", handle)
     out = {"followers": None, "pic": "", "cover": "", "live": None}
     try:
-        p = profiles.fetch(url)                   # kept an hour
-        if p.get("pic"):
-            _raw["yt:" + handle] = (time.time() + 3600, p["pic"])
+        profile = profiles.fetch(url)        # kept an hour by profiles
+        if profile.get("pic"):
+            _raw["yt:" + handle] = (time.time() + 3600, profile["pic"])
             out["pic"] = "yt:" + handle
-        out["followers_text"] = p.get("followers") or ""
-    except Exception:  # noqa: BLE001
+        out["followers_text"] = profile.get("followers") or ""
+    except Exception:  # noqa: BLE001 - live state below may still answer
         pass
-    lv = profiles.live_shared("YouTube", url)
-    if lv.get("live"):
-        vid = lv.get("embed") if re.fullmatch(r"[\w-]{11}", str(lv.get("embed") or "")) else ""
-        out["live"] = {"platform": "youtube", "viewers": lv.get("viewers") or 0, "title": lv.get("title") or "", "game": "", "thumb": "", "embed": vid}
+    live = profiles.live_shared("YouTube", url)
+    if live.get("live"):
+        video = live.get("embed") if re.fullmatch(r"[\w-]{11}", str(live.get("embed") or "")) else ""
+        out["live"] = {"platform": "youtube", "viewers": live.get("viewers") or 0,
+                       "title": live.get("title") or "", "game": "", "thumb": "",
+                       "embed": video}
     return out
 
 
 def _twitch_many(logins: list) -> dict:
-    q = ("query($l:[String!]){users(logins:$l){login displayName profileImageURL(width:150) followers{totalCount} offlineImageURL bannerImageURL "
-         "stream{viewersCount title game{displayName} previewImageURL(width:440,height:248) contentClassificationLabels{id}}}}")
+    """Live state, followers and pictures for many Twitch logins in one call."""
+    query = ("query($l:[String!]){users(logins:$l){login displayName "
+             "profileImageURL(width:150) followers{totalCount} offlineImageURL bannerImageURL "
+             "stream{viewersCount title game{displayName} "
+             "previewImageURL(width:440,height:248) contentClassificationLabels{id}}}}")
     out = {}
-    for u in (_gql(q, {"l": logins}).get("users") or []):
-        if not u:
+    for user in (_gql(query, {"l": logins}).get("users") or []):
+        if not user or not user.get("login"):
             continue
-        st = u.get("stream")
-        out[u["login"].lower()] = {"followers": (u.get("followers") or {}).get("totalCount"), "pic": u.get("profileImageURL") or "",
-                                   "cover": u.get("bannerImageURL") or u.get("offlineImageURL") or "",
-                                   "live": {"platform": "twitch", "viewers": st.get("viewersCount") or 0, "title": (st.get("title") or "")[:140],
-                                            "game": (st.get("game") or {}).get("displayName") or "",
-                                            "thumb": st.get("previewImageURL") or "",
-                                            "gated": bool(st.get("contentClassificationLabels"))} if st else None}
+        stream = user.get("stream")
+        live = None
+        if stream:
+            live = {"platform": "twitch", "viewers": stream.get("viewersCount") or 0,
+                    "title": (stream.get("title") or "")[:140],
+                    "game": (stream.get("game") or {}).get("displayName") or "",
+                    "thumb": stream.get("previewImageURL") or "",
+                    "gated": bool(stream.get("contentClassificationLabels"))}
+        out[user["login"].lower()] = {
+            "followers": (user.get("followers") or {}).get("totalCount"),
+            "pic": user.get("profileImageURL") or "",
+            "cover": user.get("bannerImageURL") or user.get("offlineImageURL") or "",
+            "live": live}
     return out
 
 
 def _famous_now() -> list:
-    tw = [h for _, _, ch in FAMOUS for p, h in ch.items() if p == "twitch"]
-    futs = {("kick", h): _pool.submit(_kick, h) for _, _, ch in FAMOUS for p, h in ch.items() if p == "kick"}
-    futs.update({("youtube", h): _pool.submit(_youtube, h) for _, _, ch in FAMOUS for p, h in ch.items() if p == "youtube"})
+    # Kick and YouTube are asked in parallel while Twitch answers for everyone
+    # at once; a platform that fails simply leaves its streamers offline.
+    pending = {}
+    for _name, _group, channels in FAMOUS:
+        for platform, handle in channels.items():
+            if platform == "kick":
+                pending[("kick", handle)] = _pool.submit(_kick, handle)
+            elif platform == "youtube":
+                pending[("youtube", handle)] = _pool.submit(_youtube, handle)
+    twitch_logins = [h for _n, _g, ch in FAMOUS for p, h in ch.items() if p == "twitch"]
     try:
-        tinfo = _twitch_many(tw)
+        info = {("twitch", login): row for login, row in _twitch_many(twitch_logins).items()}
     except Exception:  # noqa: BLE001
-        tinfo = {}
-    info = {("twitch", h): v for h, v in tinfo.items()}
-    for k, f in futs.items():
+        info = {}
+    for key, future in pending.items():
         try:
-            info[k] = f.result(timeout=25)
+            info[key] = future.result(timeout=25)
         except Exception:  # noqa: BLE001
             pass
+
     rows = []
-    for name, group, ch in FAMOUS:
-        found = [(p, info.get((p, h.lower() if p != "youtube" else h))) for p, h in ch.items()]
-        found = [(p, i) for p, i in found if i]
-        lives = sorted([i["live"] for _, i in found if i.get("live")], key=lambda x: -(x.get("viewers") or 0))
-        followers = max([i["followers"] for _, i in found if isinstance(i.get("followers"), int)] or [0])
-        picture = next((i["pic"] for _, i in found if i.get("pic")), "")
-        cover = next((i["cover"] for _, i in found if i.get("cover")), "")
+    for name, group, channels in FAMOUS:
+        found = [(p, info.get((p, h if p == "youtube" else h.lower())))
+                 for p, h in channels.items()]
+        found = [(p, row) for p, row in found if row]
+        lives = sorted((row["live"] for _p, row in found if row.get("live")),
+                       key=lambda live: -(live.get("viewers") or 0))
+        followers = max([row["followers"] for _p, row in found
+                         if isinstance(row.get("followers"), int)] or [0])
+        picture = next((row["pic"] for _p, row in found if row.get("pic")), "")
+        cover = next((row["cover"] for _p, row in found if row.get("cover")), "")
         live = dict(lives[0]) if lives else None
         if live:
             live["thumb"] = pic(live.get("thumb") or "", 640)
-        rows.append({"key": "famous:" + name.lower().replace(" ", ""), "name": name, "group": group,
-                     "channels": {p: url_for(p, h) for p, h in ch.items()}, "followers": followers or None,
+        rows.append({"key": "famous:" + name.lower().replace(" ", ""), "name": name,
+                     "group": group,
+                     "channels": {p: url_for(p, h) for p, h in channels.items()},
+                     "followers": followers or None,
                      "pic": pic(picture), "cover": pic(cover, 640), "live": live})
-    rows.sort(key=lambda r: (not r["live"], -((r["live"] or {}).get("viewers") or 0), -(r["followers"] or 0)))
-    _warm([r["pic"] for r in rows] + [r["cover"] for r in rows] + [(r["live"] or {}).get("thumb") for r in rows])
+    # Live first (biggest audience first), then the biggest names offline.
+    rows.sort(key=lambda r: (not r["live"], -((r["live"] or {}).get("viewers") or 0),
+                             -(r["followers"] or 0)))
+    _warm([r["pic"] for r in rows] + [r["cover"] for r in rows]
+          + [(r["live"] or {}).get("thumb") for r in rows])
     return rows
-
-
-_warming = threading.Lock()
-
-
-def _warm(addrs: list):
-    """Fetch and shrink the pictures now, in the background, so the first person to open the page doesn't wait
-    for 80 pictures one by one. Pictures already kept are skipped."""
-    from urllib.parse import parse_qs, urlparse
-
-    def run():
-        if not _warming.acquire(blocking=False):
-            return
-        def one(a):
-            q = parse_qs(urlparse(a or "").query)
-            u, w = (q.get("u") or [""])[0], int((q.get("w") or ["160"])[0])
-            if u and (u, w) not in _imgs:
-                try:
-                    image(u, w)
-                except Exception:  # noqa: BLE001
-                    pass
-        try:
-            with ThreadPoolExecutor(max_workers=6, thread_name_prefix="discover-warm") as ex:
-                list(ex.map(one, addrs))
-        finally:
-            _warming.release()
-    threading.Thread(target=run, daemon=True, name="discover-warm").start()
 
 
 def famous() -> list:
@@ -374,25 +493,25 @@ def famous() -> list:
 
 
 def warm_up():
-    """At start-up, in the background: the famous list and the English gaming streams are worked out before
-    anyone opens Home, so the first person doesn't wait for them."""
+    """At start-up, in the background: build the famous list and the English
+    gaming streams before anyone opens Home."""
     def run():
-        for fn in (famous, lambda: top_live("en", "gaming")):
+        for build in (famous, lambda: top_live("en", "gaming")):
             try:
-                fn()
-            except Exception:  # noqa: BLE001 - the page works it out on first open instead
+                build()
+            except Exception:  # noqa: BLE001 - first open builds it instead
                 pass
     threading.Thread(target=run, daemon=True, name="discover-warm-up").start()
 
 
-# ------------------------------------------------------------------------------------------- search
-def _squash(s: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+# ------------------------------------------------------------------ search
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
 def search(q: str) -> list:
-    """Streamers matching what was typed: the famous list first, then Twitch's own search, then a Kick channel
-    with exactly that name. A channel link works too."""
+    """Streamers matching what was typed: the famous list first, then
+    Twitch's own search, then a Kick channel with exactly that name."""
     q = (q or "").strip()[:60]
     if len(_squash(q)) < 2:
         return []
@@ -400,52 +519,72 @@ def search(q: str) -> list:
 
 
 def _search(q: str) -> list:
-    sq = _squash(q)
-    out, seen = [], set()
+    squashed = _squash(q)
+    out, seen_urls = [], set()
 
     def add(row):
-        k = tuple(sorted(row["channels"].values()))
-        if k not in seen and not (set(row["channels"].values()) & {u for r in out for u in r["channels"].values()}):
-            seen.add(k)
+        urls = set(row["channels"].values())
+        if not urls & seen_urls:
+            seen_urls.update(urls)
             out.append(row)
+
     try:
-        fam = famous()
+        famous_rows = famous()
     except Exception:  # noqa: BLE001
-        fam = []
-    for r in fam:
-        if sq in _squash(r["name"]) or any(sq in _squash(u.rsplit("/", 1)[-1]) for u in r["channels"].values()):
-            add(r)
-    kick = _pool.submit(_kick, sq) if re.fullmatch(r"[a-z0-9_]{3,25}", sq) else None
+        famous_rows = []
+    for row in famous_rows:
+        handles = [u.rsplit("/", 1)[-1] for u in row["channels"].values()]
+        if squashed in _squash(row["name"]) or any(squashed in _squash(h) for h in handles):
+            add(row)
+
+    # Kick is asked in parallel and given only a moment: it can be slow, and
+    # it must never hold the whole search up.
+    kick_future = (_pool.submit(_kick, squashed)
+                   if re.fullmatch(r"[a-z0-9_]{3,25}", squashed) else None)
     try:
-        qq = ("query($s:String!){searchFor(userQuery:$s,platform:\"web\",target:{index:USER}){users{items{login displayName "
-              "profileImageURL(width:150) offlineImageURL bannerImageURL followers{totalCount} stream{viewersCount title game{displayName} previewImageURL(width:440,height:248)}}}}}")
-        items = ((((_gql(qq, {"s": q}).get("searchFor") or {}).get("users") or {}).get("items")) or [])
+        query = ("query($s:String!){searchFor(userQuery:$s,platform:\"web\",target:{index:USER})"
+                 "{users{items{login displayName profileImageURL(width:150) offlineImageURL "
+                 "bannerImageURL followers{totalCount} stream{viewersCount title "
+                 "game{displayName} previewImageURL(width:440,height:248)}}}}}")
+        items = ((((_gql(query, {"s": q}).get("searchFor") or {}).get("users") or {})
+                  .get("items")) or [])
     except Exception:  # noqa: BLE001
         items = []
+
     rows = []
-    for u in items[:20]:
-        login = (u.get("login") or "").lower()
-        st = u.get("stream")
-        f = (u.get("followers") or {}).get("totalCount") or 0
-        if f < 500 and not st:
-            continue                               # an empty or fan account
-        rows.append({"key": "twitch:" + login, "name": u.get("displayName") or login, "group": "",
-                     "channels": {"twitch": url_for("twitch", login)}, "followers": f, "pic": pic(u.get("profileImageURL") or ""),
-                     "cover": pic(u.get("bannerImageURL") or u.get("offlineImageURL") or "", 640),
-                     "live": {"platform": "twitch", "viewers": st.get("viewersCount") or 0, "title": (st.get("title") or "")[:140],
-                              "game": (st.get("game") or {}).get("displayName") or "", "thumb": pic(st.get("previewImageURL") or "", 640)} if st else None})
+    for user in items[:20]:
+        login = (user.get("login") or "").lower()
+        stream = user.get("stream")
+        followers = (user.get("followers") or {}).get("totalCount") or 0
+        if followers < 500 and not stream:
+            continue                    # an empty or fan account
+        live = None
+        if stream:
+            live = {"platform": "twitch", "viewers": stream.get("viewersCount") or 0,
+                    "title": (stream.get("title") or "")[:140],
+                    "game": (stream.get("game") or {}).get("displayName") or "",
+                    "thumb": pic(stream.get("previewImageURL") or "", 640)}
+        rows.append({"key": "twitch:" + login, "name": user.get("displayName") or login,
+                     "group": "", "channels": {"twitch": url_for("twitch", login)},
+                     "followers": followers, "pic": pic(user.get("profileImageURL") or ""),
+                     "cover": pic(user.get("bannerImageURL")
+                                  or user.get("offlineImageURL") or "", 640),
+                     "live": live})
     rows.sort(key=lambda r: -(r["followers"] or 0))
-    for r in rows[:6]:
-        add(r)
-    if kick:
+    for row in rows[:6]:
+        add(row)
+
+    if kick_future:
         try:
-            k = kick.result(timeout=3)              # Kick can be slow; never hold the whole search up for it
-            if (k.get("followers") or 0) >= 1000 or k.get("live"):
-                live = k["live"]
+            kick = kick_future.result(timeout=3)
+            if (kick.get("followers") or 0) >= 1000 or kick.get("live"):
+                live = kick["live"]
                 if live:
                     live = {**live, "thumb": pic(live.get("thumb") or "", 640)}
-                add({"key": "kick:" + sq, "name": sq, "group": "", "channels": {"kick": url_for("kick", sq)},
-                     "followers": k.get("followers"), "pic": pic(k.get("pic") or ""), "cover": pic(k.get("cover") or "", 640), "live": live})
+                add({"key": "kick:" + squashed, "name": squashed, "group": "",
+                     "channels": {"kick": url_for("kick", squashed)},
+                     "followers": kick.get("followers"), "pic": pic(kick.get("pic") or ""),
+                     "cover": pic(kick.get("cover") or "", 640), "live": live})
         except Exception:  # noqa: BLE001
             pass
     return out[:9]

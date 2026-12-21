@@ -1,16 +1,29 @@
-"""The speech-to-text machine: a tiny service that turns pieces of audio into words, meant for a machine with a
-graphics card. The main ClipVault Studio server sends it pieces and gets the words back (see studio/transcribe.py).
+"""Speech-to-text worker: a stateless decode service for a GPU machine.
 
-Run with:  python -m studio.asr_worker
-Settings:  CLIPVAULT_STUDIO_ASR_PROVIDER=cuda, CLIPVAULT_STUDIO_ASR_TOKEN=<shared secret>, CLIPVAULT_STUDIO_ASR_PORT (9000),
-           CLIPVAULT_STUDIO_ASR_BATCH (pieces decoded together on the card, default 16),
-           CLIPVAULT_STUDIO_ASR_LANGS (the spoken languages it has models for, e.g. "en,ar"; default "en")
+The main ClipVault Studio server sends short pieces of audio here and gets
+tokens with timestamps back (client side in studio/transcribe.py).  Run it
+with ``python -m studio.asr_worker`` and configure it through the
+environment:
 
-It holds nothing: no accounts, no files, no database. It only answers on the private network, and only to callers
-that know the shared secret."""
+* ``CLIPVAULT_STUDIO_ASR_TOKEN`` -- shared secret; required, the worker
+  refuses to start without one and rejects unauthenticated requests.
+* ``CLIPVAULT_STUDIO_ASR_PORT`` -- listen port (default 9000).
+* ``CLIPVAULT_STUDIO_ASR_BATCH`` -- pieces decoded together (default 16).
+* ``CLIPVAULT_STUDIO_ASR_LANGS`` -- languages with local models, e.g.
+  ``"en,ar"`` (default ``"en"``).  Other languages get a 409 so the main
+  server decodes them itself rather than with the wrong model.
+* ``CLIPVAULT_STUDIO_ASR_PROVIDER`` -- ``cuda`` on a graphics card.
+
+It stores nothing -- no accounts, files or database -- which is what makes
+the self-restart below safe.
+"""
+
+from __future__ import annotations
+
 import hmac
 import os
-from . import envcompat as _envcompat  # noqa: F401
+
+from . import envcompat as _envcompat  # noqa: F401  (legacy env names)
 import threading
 import time
 
@@ -23,105 +36,145 @@ from . import fetch_model, transcribe
 TOKEN = os.environ.get("CLIPVAULT_STUDIO_ASR_TOKEN", "").strip()
 PORT = int(os.environ.get("CLIPVAULT_STUDIO_ASR_PORT", "9000"))
 CARD_BATCH = int(os.environ.get("CLIPVAULT_STUDIO_ASR_BATCH", "16"))
-MAX_BODY = 64 * 1024 * 1024             # about 33 minutes of sound in one request: far more than is ever sent
-MAX_PIECE = 16000 * 40                  # a piece is 12 to 24 seconds; 40 is the ceiling
-# Languages this machine has models for. Asked for another one, it says so (409) and the main server does those
-# pieces itself, so a video is never transcribed with the wrong language's model.
-LANGS = [x for x in (s.strip() for s in os.environ.get("CLIPVAULT_STUDIO_ASR_LANGS", "en").split(",")) if fetch_model.known(x)] or ["en"]
+MAX_BODY = 64 * 1024 * 1024   # ~33 min of audio; far above any real request
+MAX_PIECE = 16000 * 40        # pieces run 12-24s; 40s is the ceiling
+LANGS = [lang for lang in
+         (part.strip() for part in
+          os.environ.get("CLIPVAULT_STUDIO_ASR_LANGS", "en").split(","))
+         if fetch_model.known(lang)] or ["en"]
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _stats = {"pieces": 0, "audio_s": 0.0, "busy_s": 0.0, "since": time.time()}
 _slock = threading.Lock()
-_busy = [0]                             # requests being decoded right now
+_busy = [0]  # decode requests currently in flight
 
-# The card's memory: the speech library keeps the scratch memory of every batch it has seen and never hands it back,
-# so over days it fills the card and every request fails. The service then restarts itself (Docker starts it again,
-# the model reloads in about 20 seconds, nothing is lost: it holds no data). Meanwhile ClipVault Studio decodes on its own
-# processors, as it does whenever this machine is away.
-MEM_FULL = float(os.environ.get("CLIPVAULT_STUDIO_ASR_MEM_FULL", "0.85"))    # restart, when idle, once this share is in use
-_CARD_ERRORS = ("cuda", "cublas", "cudnn", "out of memory", "allocation failed", "allocate")
+# The speech library retains scratch memory for every batch shape it sees,
+# so card memory creeps up over days until requests start failing.  The
+# worker therefore restarts itself (the container supervisor brings it
+# back; the model reloads in ~20s and nothing is lost) once memory is
+# nearly full while idle, or immediately after an out-of-memory failure.
+# Meanwhile the main server decodes on its own processors.
+MEM_FULL = float(os.environ.get("CLIPVAULT_STUDIO_ASR_MEM_FULL", "0.85"))
+_CARD_ERRORS = ("cuda", "cublas", "cudnn", "out of memory",
+                "allocation failed", "allocate")
 
 
-def _restart(why: str):
+def _restart(why: str) -> None:
     print(f"Speech machine restarting: {why}", flush=True)
-    threading.Timer(0.3, lambda: os._exit(1)).start()     # after this answer has gone out
+    # Slight delay so the current response reaches the caller first.
+    threading.Timer(0.3, lambda: os._exit(1)).start()
 
 
 def _card_share():
-    """Share of the card's memory in use (0 to 1), or None if it can't be read."""
+    """Fraction of GPU memory in use (0..1), or None when unreadable."""
     try:
         import ctypes
-        nv = ctypes.CDLL("libnvidia-ml.so.1")
-        if nv.nvmlInit_v2() != 0:
+
+        nvml = ctypes.CDLL("libnvidia-ml.so.1")
+        if nvml.nvmlInit_v2() != 0:
             return None
-        h = ctypes.c_void_p()
-        if nv.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)) != 0:
+        handle = ctypes.c_void_p()
+        if nvml.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
             return None
 
-        class Mem(ctypes.Structure):
-            _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
-        m = Mem()
-        if nv.nvmlDeviceGetMemoryInfo(h, ctypes.byref(m)) != 0 or not m.total:
+        class MemoryInfo(ctypes.Structure):
+            _fields_ = [("total", ctypes.c_ulonglong),
+                        ("free", ctypes.c_ulonglong),
+                        ("used", ctypes.c_ulonglong)]
+
+        info = MemoryInfo()
+        if nvml.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(info)) != 0 \
+                or not info.total:
             return None
-        return m.used / m.total
-    except Exception:  # noqa: BLE001
+        return info.used / info.total
+    except Exception:  # noqa: BLE001 - no card/driver: report unknown
         return None
 
 
 @app.get("/healthz")
 def healthz():
     with _slock:
-        s = dict(_stats)
+        stats = dict(_stats)
     share = _card_share()
-    return {"ok": True, "provider": transcribe.PROVIDER, "langs": LANGS, "pieces": s["pieces"], "audio_hours": round(s["audio_s"] / 3600, 2),
-            "speed": round(s["audio_s"] / s["busy_s"], 1) if s["busy_s"] else None,
-            "card_memory": round(share, 2) if share is not None else None}
+    return {
+        "ok": True,
+        "provider": transcribe.PROVIDER,
+        "langs": LANGS,
+        "pieces": stats["pieces"],
+        "audio_hours": round(stats["audio_s"] / 3600, 2),
+        "speed": (round(stats["audio_s"] / stats["busy_s"], 1)
+                  if stats["busy_s"] else None),
+        "card_memory": round(share, 2) if share is not None else None,
+    }
+
+
+def _authorised(request: Request) -> bool:
+    presented = request.headers.get("authorization", "")
+    return bool(TOKEN) and hmac.compare_digest(presented, "Bearer " + TOKEN)
+
+
+def _parse_lengths(request: Request) -> list:
+    try:
+        lengths = [int(part) for part in
+                   request.headers.get("x-lens", "").split(",") if part]
+    except ValueError:
+        raise HTTPException(400, "bad lengths") from None
+    if (not lengths or len(lengths) > 256
+            or any(n <= 0 or n > MAX_PIECE for n in lengths)):
+        raise HTTPException(400, "bad lengths")
+    return lengths
+
+
+def _split_audio(body: bytes, lengths: list) -> list:
+    """Cut the int16 PCM body into float32 pieces of the declared lengths."""
+    audio = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768.0
+    pieces, offset = [], 0
+    for length in lengths:
+        pieces.append(audio[offset:offset + length])
+        offset += length
+    return pieces
+
+
+def _decode_all(pieces: list, lang: str, lengths: list) -> list:
+    started = time.time()
+    results = []
+    step = max(1, CARD_BATCH)
+    for index in range(0, len(pieces), step):
+        results += transcribe.decode_pieces(
+            pieces[index:index + step], lang=lang)
+    with _slock:
+        _stats["pieces"] += len(pieces)
+        _stats["audio_s"] += sum(lengths) / 16000
+        _stats["busy_s"] += time.time() - started
+    return results
 
 
 @app.post("/decode")
 async def decode(request: Request):
-    if not TOKEN or not hmac.compare_digest(request.headers.get("authorization", ""), "Bearer " + TOKEN):
+    if not _authorised(request):
         raise HTTPException(401, "no")
     lang = request.headers.get("x-lang", "").strip() or fetch_model.DEFAULT
     if lang not in LANGS or not fetch_model.ready(lang):
         raise HTTPException(409, "no model for that language here")
-    try:
-        lens = [int(x) for x in request.headers.get("x-lens", "").split(",") if x]
-    except ValueError:
-        raise HTTPException(400, "bad lengths")
-    if not lens or len(lens) > 256 or any(n <= 0 or n > MAX_PIECE for n in lens):
-        raise HTTPException(400, "bad lengths")
+    lengths = _parse_lengths(request)
     if int(request.headers.get("content-length") or 0) > MAX_BODY:
         raise HTTPException(413, "too much")
     body = await request.body()
-    if len(body) != 2 * sum(lens) or len(body) > MAX_BODY:
+    if len(body) != 2 * sum(lengths) or len(body) > MAX_BODY:
         raise HTTPException(400, "lengths do not match the audio")
-    audio = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768.0
-    pieces, pos = [], 0
-    for n in lens:
-        pieces.append(audio[pos:pos + n])
-        pos += n
-
-    def work():
-        t0 = time.time()
-        out = []
-        for i in range(0, len(pieces), max(1, CARD_BATCH)):
-            out += transcribe.decode_pieces(pieces[i:i + max(1, CARD_BATCH)], lang=lang)
-        with _slock:
-            _stats["pieces"] += len(pieces)
-            _stats["audio_s"] += sum(lens) / 16000
-            _stats["busy_s"] += time.time() - t0
-        return out
+    pieces = _split_audio(body, lengths)
 
     import anyio
+
     with _slock:
         _busy[0] += 1
     try:
-        got = await anyio.to_thread.run_sync(work)
-    except Exception as e:  # noqa: BLE001
-        if any(k in str(e).lower() for k in _CARD_ERRORS):     # the card is out of memory: start fresh
+        decoded = await anyio.to_thread.run_sync(
+            lambda: _decode_all(pieces, lang, lengths))
+    except Exception as error:  # noqa: BLE001
+        if any(marker in str(error).lower() for marker in _CARD_ERRORS):
             _restart("the card ran out of memory")
-            raise HTTPException(503, "restarting")
+            raise HTTPException(503, "restarting") from None
         raise
     finally:
         with _slock:
@@ -129,19 +182,28 @@ async def decode(request: Request):
             idle = _busy[0] == 0
     if idle:
         share = _card_share()
-        if share is not None and share >= MEM_FULL:            # nearly full: start fresh now, before requests fail
+        if share is not None and share >= MEM_FULL:
             _restart(f"card memory {share:.0%} in use")
-    return {"lang": lang, "pieces": [{"tokens": tok, "timestamps": ts} for tok, ts in got]}
+    return {"lang": lang,
+            "pieces": [{"tokens": tokens, "timestamps": stamps}
+                       for tokens, stamps in decoded]}
 
 
-def main():
+def main() -> None:
     if not TOKEN:
-        raise SystemExit("Set CLIPVAULT_STUDIO_ASR_TOKEN: the speech machine refuses to start without a shared secret.")
-    for lang in LANGS:                  # fetched if missing, and loaded now, so the first request is not the slow one
+        raise SystemExit(
+            "Set CLIPVAULT_STUDIO_ASR_TOKEN: the speech machine refuses to "
+            "start without a shared secret.")
+    # Fetch and load every configured model now, so the first request is
+    # not the slow one.
+    for lang in LANGS:
         fetch_model.ensure(lang)
         transcribe._recognizer(lang)
-    print(f"Speech machine ready on port {PORT} ({transcribe.PROVIDER}, {', '.join(LANGS)})", flush=True)
-    uvicorn.run(app, host=os.environ.get("CLIPVAULT_STUDIO_ASR_HOST", "0.0.0.0"), port=PORT, log_level="warning")
+    print(f"Speech machine ready on port {PORT} "
+          f"({transcribe.PROVIDER}, {', '.join(LANGS)})", flush=True)
+    uvicorn.run(app,
+                host=os.environ.get("CLIPVAULT_STUDIO_ASR_HOST", "0.0.0.0"),
+                port=PORT, log_level="warning")
 
 
 if __name__ == "__main__":
