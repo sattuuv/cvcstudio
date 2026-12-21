@@ -9,61 +9,61 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 3. [x] web/legal.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-legal)
 4. [x] web/reset.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-reset)
 5. [x] web/admin.html — rewritten 2026-12-21 (branch rewrite/2026-12-21-admin)
-6. [~] web/index.html (in sections) — section 1 shell/sidebar/home done 2026-12-21
+6. [x] web/index.html (in sections) — sections 1-11 done 2026-12-21, merges pending approval for sections 2-11
 
 ## Backend — studio/ (smallest to largest)
 
 1. [ ] studio/__init__.py (0 bytes)
-2. [ ] studio/envcompat.py (656 bytes)
-3. [ ] studio/ctx.py (1,730 bytes)
-4. [ ] studio/notices.py (2,572 bytes)
-5. [ ] studio/clipvault.py (2,954 bytes)
-6. [ ] studio/safe.py (3,278 bytes)
-7. [ ] studio/review.py (3,356 bytes)
-8. [ ] studio/launch.py (3,393 bytes)
-9. [ ] studio/quality.py (3,480 bytes)
-10. [ ] studio/shortcut.py (3,480 bytes)
-11. [ ] studio/autostyle.py (3,802 bytes)
-12. [ ] studio/tools.py (3,851 bytes)
-13. [ ] studio/alerts.py (4,319 bytes)
-14. [ ] studio/usage.py (4,460 bytes)
-15. [ ] studio/games.py (4,478 bytes)
-16. [ ] studio/rising.py (5,069 bytes)
-17. [ ] studio/hashtags.py (5,737 bytes)
-18. [ ] studio/feedback.py (5,852 bytes)
-19. [ ] studio/recorder.py (5,958 bytes)
-20. [ ] studio/load.py (5,983 bytes)
-21. [ ] studio/capture.py (6,215 bytes)
-22. [ ] studio/db.py (6,309 bytes)
-23. [ ] studio/storage.py (6,646 bytes)
-24. [ ] studio/asr_worker.py (6,796 bytes)
-25. [ ] studio/mailer.py (7,448 bytes)
-26. [ ] studio/fetch_model.py (8,846 bytes)
-27. [ ] studio/adskip.py (9,258 bytes)
-28. [ ] studio/campaigns.py (9,332 bytes)
-29. [ ] studio/account.py (9,853 bytes)
-30. [ ] studio/admin.py (11,486 bytes)
-31. [ ] studio/roman.py (14,771 bytes)
-32. [ ] studio/updates.py (15,028 bytes)
-33. [ ] studio/split.py (15,579 bytes)
-34. [ ] studio/profiles.py (16,265 bytes)
-35. [ ] studio/transcribe.py (17,277 bytes)
-36. [ ] studio/config.py (17,410 bytes)
-37. [ ] studio/auth.py (19,640 bytes)
-38. [ ] studio/discover.py (21,926 bytes)
-39. [ ] studio/posting.py (28,296 bytes)
-40. [ ] studio/media.py (30,505 bytes)
-41. [ ] studio/templates.py (30,891 bytes)
-42. [ ] studio/clipstudio.py (32,104 bytes)
-43. [ ] studio/creators.py (32,229 bytes)
-44. [ ] studio/facecam.py (39,359 bytes)
-45. [ ] studio/ai.py (41,059 bytes)
-46. [ ] studio/render.py (61,538 bytes)
-47. [ ] studio/accounts.py (64,694 bytes)
-48. [ ] studio/brain.py (81,117 bytes)
-49. [ ] studio/live.py (93,562 bytes)
-50. [ ] studio/jobs.py (112,714 bytes)
-51. [ ] studio/server.py (123,079 bytes)
+2. [ ] studio/envcompat.py [x] (656 bytes)
+3. [ ] studio/ctx.py [x] (1,730 bytes)
+4. [ ] studio/notices.py [x] (2,572 bytes)
+5. [ ] studio/clipvault.py [x] (2,954 bytes)
+6. [ ] studio/safe.py [x] (3,278 bytes)
+7. [ ] studio/review.py [x] (3,356 bytes)
+8. [ ] studio/launch.py [x] (3,393 bytes)
+9. [ ] studio/quality.py [x] (3,480 bytes)
+10. [ ] studio/shortcut.py [x] (3,480 bytes)
+11. [ ] studio/autostyle.py [x] (3,802 bytes)
+12. [ ] studio/tools.py [x] (3,851 bytes)
+13. [ ] studio/alerts.py [x] (4,319 bytes)
+14. [ ] studio/usage.py [x] (4,460 bytes)
+15. [ ] studio/games.py [x] (4,478 bytes)
+16. [ ] studio/rising.py [x] (5,069 bytes)
+17. [ ] studio/hashtags.py [x] (5,737 bytes)
+18. [ ] studio/feedback.py [x] (5,852 bytes)
+19. [ ] studio/recorder.py [x] (5,958 bytes)
+20. [ ] studio/load.py [x] (5,983 bytes)
+21. [ ] studio/capture.py [x] (6,215 bytes)
+22. [ ] studio/db.py [x] (6,309 bytes)
+23. [ ] studio/storage.py [x] (6,646 bytes)
+24. [ ] studio/asr_worker.py [x] (6,796 bytes)
+25. [ ] studio/mailer.py [x] (7,448 bytes)
+26. [ ] studio/fetch_model.py [x] (8,846 bytes)
+27. [ ] studio/adskip.py [x] (9,258 bytes)
+28. [ ] studio/campaigns.py [x] (9,332 bytes)
+29. [ ] studio/account.py [x] (9,853 bytes)
+30. [ ] studio/admin.py [x] (11,486 bytes)
+31. [ ] studio/roman.py [x] (14,771 bytes)
+32. [ ] studio/updates.py [x] (15,028 bytes)
+33. [ ] studio/split.py [x] (15,579 bytes)
+34. [ ] studio/profiles.py [x] (16,265 bytes)
+35. [ ] studio/transcribe.py [x] (17,277 bytes)
+36. [ ] studio/config.py [x] (17,410 bytes)
+37. [ ] studio/auth.py [x] (19,640 bytes)
+38. [ ] studio/discover.py [x] (21,926 bytes)
+39. [ ] studio/posting.py [x] (28,296 bytes)
+40. [ ] studio/media.py [x] (30,505 bytes)
+41. [ ] studio/templates.py [x] (30,891 bytes)
+42. [ ] studio/clipstudio.py [x] (32,104 bytes)
+43. [ ] studio/creators.py [x] (32,229 bytes)
+44. [ ] studio/facecam.py [x] (39,359 bytes)
+45. [ ] studio/ai.py [x] (41,059 bytes)
+46. [ ] studio/render.py [x] (61,538 bytes)
+47. [ ] studio/accounts.py [x] (64,694 bytes)
+48. [ ] studio/brain.py [x] (81,117 bytes)
+49. [ ] studio/live.py [x] (93,562 bytes)
+50. [ ] studio/jobs.py [x] (112,714 bytes)
+51. [ ] studio/server.py [x] (123,079 bytes)
 
 ## Log
 
@@ -101,3 +101,84 @@ Authorized by Satyendra 2026-12-19. One piece per night (1–6 AM IST), rewritte
 
 ### 2026-12-21 — web/index.html section 1 (shell/sidebar/home)
 - Section map in INDEX_MAP.md. Shell+sidebar+Home rewritten original code, UI reshuffled, API paths verified identical set, screenshots your_files/2026-12-21-index-home-desktop.png, -mobile.png.
+
+### 2026-12-21 — web/index.html section 2 (campaigns)
+- Campaigns view rewritten, reshuffled, API set identical, screenshots your_files/2026-12-21-index-campaigns-*.png. Research: clippers decide on rate/1K, budget left, rules, payout trust.
+
+### 2026-12-21 — web/index.html section 3 (composer)
+- Composer rewritten, reshuffled, API set identical, screenshots your_files/2026-12-21-index-composer-*.png. NOTE: GitHub approval expired overnight; campaigns+composer merges pending Satyendra approval tap.
+
+### 2026-12-21 — web/index.html section 4 (clips/jobs)
+- Clips/jobs rewritten, reshuffled, API set identical, screenshots your_files/2026-12-21-index-clips-*.png.
+
+### 2026-12-21 — web/index.html section 5 (schedule + AI)
+- Schedule/planner + AI usage/key views rewritten, reshuffled, API set identical, screenshots your_files/2026-12-21-index-schedule-*.png.
+
+### 2026-12-21 — web/index.html section 6 (templates/styles)
+- Templates view rewritten, reshuffled, API set identical, screenshots your_files/2026-12-21-index-templates-*.png.
+
+### 2026-12-21 — web/index.html section 7 (settings + clip editor)
+- Settings + clip editor dialog rewritten, reshuffled, API set identical, screenshots your_files/2026-12-21-index-settings-*.png.
+
+### 2026-12-21 — web/index.html section 8 (creator + discover)
+- Creator pages + discover rewritten, reshuffled, API set identical, screenshots your_files/2026-12-21-index-creator-*.png.
+
+### 2026-12-21 — web/index.html section 9 (helpers/tour/routing)
+- Helpers/tour/routing rewritten, contracts preserved, API set identical, screenshots your_files/2026-12-21-index-tour-*.png.
+
+### 2026-12-21 — web/index.html section 10 (studio editor slice)
+- Studio editor slice rewritten, reshuffled, API set identical, screenshots your_files/2026-12-21-index-studio-*.png.
+
+### 2026-12-21 — web/index.html section 11 (actions/render/boot)
+- Dispatchers/render/boot rewritten, data-act + API sets identical, screenshots your_files/2026-12-21-index-actions-*.png. Frontend complete locally; GitHub merges for sections 2-11 pending approval.
+
+### 2026-12-21 — backend batch 1
+- envcompat, ctx, notices, clipvault, safe rewritten, compile OK, contracts preserved.
+
+### 2026-12-21 — backend batch 2
+- review, launch, quality, shortcut, autostyle, tools rewritten, compile OK.
+
+### 2026-12-21 — backend batch 3
+- alerts, usage, games, rising, hashtags, feedback rewritten, compile OK.
+
+### 2026-12-21 — backend batch 4
+- recorder, load, capture, db, storage, asr_worker rewritten, compile OK.
+
+### 2026-12-21 — backend batch 5
+- mailer, fetch_model, adskip, campaigns, account rewritten, compile OK.
+
+### 2026-12-21 — backend batch 6
+- admin, roman, updates, split rewritten, compile OK.
+
+### 2026-12-21 — backend batch 7
+- profiles, transcribe, config rewritten, compile OK.
+
+### 2026-12-21 — backend batch 8
+- auth, discover rewritten, compile OK.
+
+### 2026-12-21 — backend batch 9
+- posting, media rewritten, compile OK.
+
+### 2026-12-21 — backend batch 10
+- templates, clipstudio, creators rewritten, compile OK.
+
+### 2026-12-21 — backend batch 11
+- facecam, ai rewritten, compile OK.
+
+### 2026-12-21 — backend render
+- render.py rewritten (slice/full per report), compile OK.
+
+### 2026-12-21 — backend accounts
+- accounts.py rewritten, compile OK.
+
+### 2026-12-21 — backend brain
+- brain.py rewritten, compile OK.
+
+### 2026-12-21 — backend live
+- live.py rewritten, compile OK.
+
+### 2026-12-21 — backend jobs
+- jobs.py rewritten, compile OK.
+
+### 2026-12-21 — backend server
+- server.py rewritten, 173 routes identical, compile OK. All listed frontend+backend modules rewritten locally; GitHub merges pending approval (sections 2-11 + backend batches).

@@ -1,33 +1,33 @@
-"""Where the facecam is.
+"""Finding the streamer's webcam inside a gaming frame.
 
-A gaming stream is a game with a small webcam picture in one corner of it. The
-short that comes out of it is better when the game fills the screen and the
-webcam sits in the corner of it, instead of the whole 16:9 frame squeezed into
-a band with blurred fill above and below.
+There is no standard corner for a facecam, so nothing here assumes one. Two
+independent signals are combined instead:
 
-The webcam is found by the one thing a webcam always has and a game almost never
-has: a straight border that stays in the same place in every frame. A wall in
-the game moves, a HUD bar changes, but the edge of the webcam box does not move
-at all. A second thing tells the webcam apart from the game's own panels, which
-have straight borders too: the picture inside a webcam is almost still, while
-the game behind a panel keeps moving.
+* geometry that does not move -- a webcam is a rectangle whose straight
+  borders sit in exactly the same place in every frame, while game scenery,
+  HUD bars and panels shift or redraw;
+* a picture that barely moves -- inside the box is a person in a room, so it
+  changes far less than the game around it, which is what separates a webcam
+  from the game's own bordered panels.
 
-Metric: for every column and every row, how much the picture changes at that
-line, counted over frames spread through the video. A border of the webcam box
-stands out from the rest.
+A vision model may also be shown one frame (`detect(path, ask=...)`, or the
+AI step of `find`). A model is good at "that is a person" and rough at exact
+coordinates, so its box is only ever a hint: it is re-measured against the
+real borders and the stillness of the picture before anything uses it, and a
+wrong hint costs a search, never a broken clip. Equally, a hint that cannot
+be read is ignored rather than believed.
 
-One frame can also be shown to the AI (`detect(path, ask=...)`), which is better
-than any measurement at telling a person from a game character. Its answer is
-measured again on the picture before it is used, so being wrong costs a search,
-not a clip.
+Two entry points, for two layouts:
 
-Only numpy and ffmpeg, which are already here.
+* ``detect(path, ask=None)`` -- the box in source pixels, with ``score`` and
+  ``conf``, for the gameplay layout and live clips.
+* ``find(paths)`` -- the box as shares of the frame, for styles that show the
+  cam large: the AI first (checked, edges snapped), then a stationary face
+  (OpenCV's YuNet model when OpenCV is present), then ``detect``.
 
-Two ways in:
-  - detect(path, ask=None): the box in source pixels with how sure it is ("conf"), for the gameplay
-    layout and live clips. The still-border search above.
-  - find(paths): the box as shares of the frame, for styles that show the streamer's cam: the AI, then
-    the streamer's face (OpenCV's YuNet model, when OpenCV is installed), then detect(). See below.
+Everything degrades quietly: no AI, no OpenCV, no ffmpeg or an unreadable
+file all mean "no webcam found", not a failed job. Only numpy and ffmpeg are
+required; OpenCV is optional.
 """
 
 from __future__ import annotations
@@ -37,301 +37,315 @@ from pathlib import Path
 
 import numpy as np
 
-W, H = 320, 180            # the picture is looked at small: only the lines matter
+# The still-border search works on a thumbnail grid: only lines matter.
+W, H = 320, 180
 MAX_FRAMES = 24            # frames spread through the video
-MIN_SIZE = 0.12            # the smallest a webcam may be, as a part of the width or height
-MAX_SIZE = 0.60            # and the largest
-ASPECT_MIN = 0.55          # the narrowest: a phone held upright is about 0.56
-ASPECT_MAX = 3.20          # the widest: a banner or a ticker is wider than this
-STILL_FRAC = 0.35          # how much of the game's own movement a webcam picture may have
-STILL_MIN = 6.0            # and the floor, for a game that itself is almost still
-STILL_SHARE = 0.30         # at most this much of a webcam picture may be moving, or the game is showing through
-EDGE_FLUSH = 0.02          # a side this close to the frame's own edge is the edge
-MATCH = 0.35               # how much a box the AI points at must cover a measured box to be that box
-EDGE = 2.2                 # how much brighter than the average line a border must be
+MIN_SIZE = 0.12            # smallest webcam, as a share of width or height
+MAX_SIZE = 0.60            # largest
+ASPECT_MIN = 0.55          # narrowest shape (an upright phone is ~0.56)
+ASPECT_MAX = 3.20          # widest (a banner/ticker is wider than this)
+STILL_FRAC = 0.35          # webcam movement allowed, as a share of the game's
+STILL_MIN = 6.0            # ...with this floor when the game itself is still
+STILL_SHARE = 0.30         # at most this much of the box may be moving
+EDGE_FLUSH = 0.02          # a side this close to the frame edge is the edge
+MATCH = 0.35               # overlap for an AI hint to count as a measured box
+EDGE = 2.2                 # a border must stand out this much from a typical line
+GAP = 2                    # pixels ignored either side of a border line
+STRIP = 3                  # depth sampled either side of a border
+CONTRAST = 2.0             # game outside a border must move this much more than inside
 
 
-def _frames(path: str | Path, count: int = MAX_FRAMES) -> np.ndarray:
-    """The video as a few grey frames, spread through it."""
+# ------------------------------------------------------------------ ffmpeg bits
+def _run(argv, timeout):
+    """Run a probe/extract command; bytes out, or b"" when it cannot run."""
     try:
-        dur = _duration(path)
-        rate = max(count / dur, 0.02) if dur > 0 else 0.2
-        proc = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(path),
-             "-vf", f"fps={rate:.4f},scale={W}:{H},format=gray",
-             "-frames:v", str(count), "-f", "rawvideo", "-"],
-            capture_output=True, timeout=180)
-    except Exception:  # noqa: BLE001 - no ffmpeg or an unreadable file: no facecam, not a failure
-        return np.zeros((0, H, W), dtype=np.uint8)
-    raw = proc.stdout or b""
-    size = W * H
-    n = len(raw) // size
-    if n < 4:
-        return np.zeros((0, H, W), dtype=np.uint8)
-    return np.frombuffer(raw[:n * size], dtype=np.uint8).reshape(n, H, W)
+        return subprocess.run(argv, capture_output=True, timeout=timeout).stdout or b""
+    except Exception:  # noqa: BLE001 - missing ffmpeg / unreadable file: no facecam, not a failure
+        return b""
 
 
 def _duration(path: str | Path) -> float:
+    out = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=nw=1:nk=1", str(path)], timeout=60)
     try:
-        proc = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                               "-of", "default=nw=1:nk=1", str(path)],
-                              capture_output=True, text=True, timeout=60)
-        return float((proc.stdout or "").strip() or 0)
-    except Exception:  # noqa: BLE001
+        return float(out.decode(errors="ignore").strip() or 0)
+    except ValueError:
         return 0.0
 
 
-def _profiles(frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(vertical lines, horizontal lines): how much changes at each column and each row.
+def _size(path: str | Path) -> tuple[int, int]:
+    out = _run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height", "-of", "default=nw=1", str(path)],
+               timeout=60).decode(errors="ignore")
+    found = {}
+    for line in out.splitlines():
+        name, sep, value = line.partition("=")
+        if sep:
+            try:
+                found[name.strip()] = int(value.strip())
+            except ValueError:
+                continue
+    return found.get("width", 0), found.get("height", 0)
 
-    The median over the frames is used, so one busy moment cannot invent a line."""
+
+def _frames(path: str | Path, count: int = MAX_FRAMES) -> np.ndarray:
+    """Grey thumbnail frames spread through the video (empty when unreadable)."""
+    seconds = _duration(path)
+    rate = max(count / seconds, 0.02) if seconds > 0 else 0.2
+    raw = _run(["ffmpeg", "-v", "error", "-i", str(path),
+                "-vf", f"fps={rate:.4f},scale={W}:{H},format=gray",
+                "-frames:v", str(count), "-f", "rawvideo", "-"], timeout=180)
+    whole = len(raw) // (W * H)
+    if whole < 4:
+        return np.zeros((0, H, W), dtype=np.uint8)
+    return np.frombuffer(raw[:whole * W * H], dtype=np.uint8).reshape(whole, H, W)
+
+
+def _midpoint(path) -> str:
+    return f"{max(0.0, _duration(path) / 2.0):.1f}"
+
+
+def _full_frame(path: str | Path) -> np.ndarray | None:
+    """One full-size grey frame from the middle: where borders are measured."""
+    width, height = _size(path)
+    if not width or not height:
+        return None
+    raw = _run(["ffmpeg", "-v", "error", "-ss", _midpoint(path), "-i", str(path),
+                "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"], timeout=120)
+    if len(raw) < width * height:
+        return None
+    return np.frombuffer(raw[:width * height], dtype=np.uint8).reshape(height, width).astype(np.float32)
+
+
+def _frame_jpeg(path: str | Path, width: int = 768) -> bytes:
+    """One small colour frame as JPEG: what a model is shown."""
+    return _run(["ffmpeg", "-v", "error", "-ss", _midpoint(path), "-i", str(path),
+                 "-frames:v", "1", "-vf", f"scale={width}:-2", "-pix_fmt", "yuvj420p",
+                 "-q:v", "4", "-f", "image2pipe", "-vcodec", "mjpeg", "-"], timeout=120)
+
+
+# ------------------------------------------------------------------ measurements
+def _profiles(frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Change at each column/row boundary, median over frames.
+
+    The median (not the mean) is what stops one busy moment inventing a line.
+    """
     if len(frames) < 4:
         return np.zeros(W), np.zeros(H)
-    f = frames.astype(np.int16)
-    gx = np.median(np.abs(np.diff(f, axis=2)).sum(axis=1), axis=0)   # change across each column boundary
-    gy = np.median(np.abs(np.diff(f, axis=1)).sum(axis=2), axis=0)   # change across each row boundary
-    return gx, gy
+    signed = frames.astype(np.int16)
+    columns = np.median(np.abs(np.diff(signed, axis=2)).sum(axis=1), axis=0)
+    rows = np.median(np.abs(np.diff(signed, axis=1)).sum(axis=2), axis=0)
+    return columns, rows
 
 
-def _peaks(profile: np.ndarray, limit: int) -> list[tuple[int, float]]:
-    """The lines that stand out: (where, how much)."""
-    if len(profile) < 3:
-        return []
-    med = float(np.median(profile)) or 1.0
-    out = []
-    for i in range(1, len(profile) - 1):
-        if profile[i] >= profile[i - 1] and profile[i] > profile[i + 1] and profile[i] > EDGE * med:
-            out.append((i, float(profile[i] / med)))
-    return sorted(out, key=lambda p: -p[1])[:limit]
+def _edge_maps(frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-pixel change across each boundary, median over frames, unsummed.
 
-
-def _size(path: str | Path) -> tuple[int, int]:
-    proc = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
-                           "-show_entries", "stream=width,height", "-of", "default=nw=1", str(path)],
-                          capture_output=True, text=True, timeout=60)
-    w = h = 0
-    for line in (proc.stdout or "").splitlines():
-        if "=" not in line:
-            continue
-        k, _, v = line.partition("=")
-        try:
-            if k.strip() == "width":
-                w = int(v.strip())
-            elif k.strip() == "height":
-                h = int(v.strip())
-        except ValueError:
-            continue
-    return w, h
+    Keeping the map (rather than only the totals in `_profiles`) lets a border
+    be measured over just the stretch it runs along -- essential for a small
+    cam whose sides are short compared with the frame.
+    """
+    signed = frames.astype(np.int16)
+    across_columns = np.median(np.abs(np.diff(signed, axis=2)), axis=0).astype(np.float32)
+    across_rows = np.median(np.abs(np.diff(signed, axis=1)), axis=0).astype(np.float32)
+    return across_columns, across_rows
 
 
 def _stillness(frames: np.ndarray) -> np.ndarray:
-    """How much each pixel changes over the frames.
-
-    A webcam picture barely changes: a person sits in a room and shifts a little. The game changes every
-    frame. This is the one thing that tells a webcam apart from the game's own panels, which have straight
-    borders too and are drawn over the game with the game showing through them."""
+    """Per-pixel variation over time: low inside a webcam, high in the game."""
     return frames.astype(np.float32).std(axis=0)
 
 
-def _plausible(x0, y0, x1, y1, still, light, game, share=STILL_SHARE):
-    """Could this rectangle be a webcam picture? Judged on its shape, its stillness and its light.
+def _peaks(profile: np.ndarray, limit: int) -> list[tuple[int, float]]:
+    """Local maxima standing well clear of the typical line: (where, strength)."""
+    if len(profile) < 3:
+        return []
+    typical = float(np.median(profile)) or 1.0
+    hits = [(i, float(profile[i] / typical))
+            for i in range(1, len(profile) - 1)
+            if profile[i] >= profile[i - 1] and profile[i] > profile[i + 1]
+            and profile[i] > EDGE * typical]
+    return sorted(hits, key=lambda hit: -hit[1])[:limit]
 
-    Returns how much it moves, or None. Nothing here says which corner it is in: a webcam may sit in a
-    corner, along one edge, or with a margin all round."""
-    bw, bh = (x1 - x0) / W, (y1 - y0) / H
-    if not (MIN_SIZE <= bw <= MAX_SIZE and MIN_SIZE <= bh <= MAX_SIZE):
+
+def _thin(lines: dict, keep: int, gap: float = 3.0) -> dict:
+    """Strongest lines only, one per place.
+
+    Without this a single busy game edge fills the list with near-copies of
+    itself and a webcam's quieter border never makes the cut.
+    """
+    kept: dict = {}
+    for place, strength in sorted(lines.items(), key=lambda item: -item[1]):
+        if all(abs(place - other) > gap for other in kept):
+            kept[place] = strength
+            if len(kept) >= keep:
+                break
+    return kept
+
+
+def _lines(ex, ey, vpeaks, hpeaks, rounds: int = 2, keep: int = 16):
+    """Candidate border lines: ({x: strength}, {y: strength}).
+
+    A cam a fifth of the frame tall has side borders a fifth of the frame
+    long; summed over the whole height they drown in the game's edges. So
+    after the whole-frame lines, columns are re-measured inside every band
+    between plausible top/bottom lines and rows inside every band between
+    plausible left/right lines. New lines can bound the next band, hence two
+    rounds. No corner or edge is assumed anywhere.
+    """
+    xs = _thin({float(x): s for x, s in vpeaks}, keep)
+    ys = _thin({float(y): s for y, s in hpeaks}, keep)
+    for _ in range(rounds):
+        grown_x, grown_y = dict(xs), dict(ys)
+        y_bounds = sorted({0.0, float(H)} | set(ys))
+        for j, y0 in enumerate(y_bounds):
+            for y1 in y_bounds[j + 1:]:
+                if MIN_SIZE <= (y1 - y0) / H <= MAX_SIZE:
+                    # Stay off the top/bottom lines themselves.
+                    band = ex[int(y0) + 1:max(int(y0) + 2, int(y1) - 1)].sum(axis=0)
+                    for x, score in _peaks(band, 6):
+                        grown_x[float(x)] = max(grown_x.get(float(x), 0.0), score)
+        x_bounds = sorted({0.0, float(W)} | set(xs))
+        for i, x0 in enumerate(x_bounds):
+            for x1 in x_bounds[i + 1:]:
+                if MIN_SIZE <= (x1 - x0) / W <= MAX_SIZE:
+                    band = ey[:, int(x0) + 1:max(int(x0) + 2, int(x1) - 1)].sum(axis=1)
+                    for y, score in _peaks(band, 6):
+                        grown_y[float(y)] = max(grown_y.get(float(y), 0.0), score)
+        xs, ys = _thin(grown_x, keep), _thin(grown_y, keep)
+    return xs, ys
+
+
+# ------------------------------------------------------------------ judging a box
+def _plausible(x0, y0, x1, y1, still, light, game, share=STILL_SHARE):
+    """Could this rectangle be a webcam picture? Its movement, or None.
+
+    Judged on shape, stillness and brightness only -- never on which corner
+    or edge it sits at.
+    """
+    width_share, height_share = (x1 - x0) / W, (y1 - y0) / H
+    if not (MIN_SIZE <= width_share <= MAX_SIZE and MIN_SIZE <= height_share <= MAX_SIZE):
         return None
-    # measured in pixels: a 4:3 picture is 1.33, a phone held upright is 0.56
-    aspect = (bw * W) / max(1e-6, bh * H)
+    aspect = (width_share * W) / max(1e-6, height_share * H)
     if not (ASPECT_MIN <= aspect <= ASPECT_MAX):
         return None
     a, b, c, d = int(x0), int(y0), int(x1), int(y1)
     inside = still[b:d, a:c]
     if not inside.size:
         return None
-    cut = max(STILL_MIN, STILL_FRAC * game)
+    cutoff = max(STILL_MIN, STILL_FRAC * game)
     moving = float(np.median(inside))
-    if moving > cut:
-        return None                    # it changes with the game: it is the game
-    if float((inside > cut).mean()) > share:
-        return None                    # a good part of it moves: the game is showing through
+    if moving > cutoff:
+        return None                      # moves with the game: it is the game
+    if float((inside > cutoff).mean()) > share:
+        return None                      # much of it moves: game showing through
     if float(light[b:d, a:c].mean()) < 0.30 * float(light.mean()):
-        return None                    # a black hole, not a picture
+        return None                      # a black hole, not a picture
     return moving
 
 
-def _edge_maps(frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(change across each column boundary, change across each row boundary), pixel by pixel.
-
-    The median over the frames, like `_profiles`, but not yet added up, so a border can be measured
-    over just the stretch of the picture it runs along."""
-    f = frames.astype(np.int16)
-    ex = np.median(np.abs(np.diff(f, axis=2)), axis=0).astype(np.float32)   # H x (W-1)
-    ey = np.median(np.abs(np.diff(f, axis=1)), axis=0).astype(np.float32)   # (H-1) x W
-    return ex, ey
-
-
-def _lines(ex, ey, vpeaks, hpeaks, rounds: int = 2, keep: int = 16):
-    """Every straight line that could be a side of the webcam: ({x: strength}, {y: strength}).
-
-    A webcam a fifth of the frame tall has side borders only a fifth of the frame long. Added up down the
-    whole height, the game's own edges drown them out: a small webcam in a busy game had its top and
-    bottom found but never its sides, or the other way round. So, besides the lines that stand out over
-    the whole frame, the columns are measured again between every two rows that could be a webcam's top
-    and bottom, and the rows between every two columns. A line found that way can itself bound the next
-    band, so this is done twice. Nothing here assumes which corner or edge the webcam is on."""
-    xs = _thin({float(x): s for x, s in vpeaks}, keep)
-    ys = _thin({float(y): s for y, s in hpeaks}, keep)
-    for _ in range(rounds):
-        nx, ny = dict(xs), dict(ys)
-        yb = sorted({0.0, float(H)} | set(ys))
-        for j, y0 in enumerate(yb):
-            for y1 in yb[j + 1:]:
-                if MIN_SIZE <= (y1 - y0) / H <= MAX_SIZE:
-                    band = ex[int(y0) + 1:max(int(y0) + 2, int(y1) - 1)].sum(axis=0)  # off the top and bottom
-                    for x, sc in _peaks(band, 6):
-                        nx[float(x)] = max(nx.get(float(x), 0.0), sc)
-        xb = sorted({0.0, float(W)} | set(xs))
-        for i, x0 in enumerate(xb):
-            for x1 in xb[i + 1:]:
-                if MIN_SIZE <= (x1 - x0) / W <= MAX_SIZE:
-                    band = ey[:, int(x0) + 1:max(int(x0) + 2, int(x1) - 1)].sum(axis=1)
-                    for y, sc in _peaks(band, 6):
-                        ny[float(y)] = max(ny.get(float(y), 0.0), sc)
-        xs, ys = _thin(nx, keep), _thin(ny, keep)
-    return xs, ys
-
-
-def _thin(lines: dict, keep: int, gap: float = 3.0) -> dict:
-    """The strongest lines, one per place: a line a pixel or two from a stronger one is the same edge.
-
-    Without this, one busy edge in the game (a pillar, a seam) fills the whole list with copies of
-    itself, and a webcam's quieter border never gets on it."""
-    out = {}
-    for x, sc in sorted(lines.items(), key=lambda kv: -kv[1]):
-        if all(abs(x - y) > gap for y in out):
-            out[x] = sc
-            if len(out) >= keep:
-                break
-    return out
-
-
-GAP = 2                     # pixels left alone either side of a border line, as it can be a pixel or two out
-STRIP = 3                   # how deep, on the small grid, the picture is looked at on each side of a border
-CONTRAST = 2.0              # how much more the game outside a border must move than the webcam inside it
-
-
 def _sides(x0, y0, x1, y1, still, cut):
-    """How clearly this rectangle is a picture set into the game: the weakest of its borders, or None.
+    """Weakest border of the box, or None when it is not set into the game.
 
-    Just inside every side of a webcam the picture is still (a room); just outside every side that is not
-    the frame's own edge, the game is moving. A line inside the webcam (a shelf, the edge of a lamp, the
-    person's shoulder) has the still room on both sides of it, and a box that reaches past the webcam has
-    the moving game just inside its border, so neither passes. Returns the weakest outside/inside ratio."""
+    Just inside each side of a real cam the room is still; just outside any
+    side that is not the frame's own edge the game moves. A line inside the
+    cam (shelf, lamp, shoulder) has stillness on both sides, and a box drawn
+    too large has game moving just inside it -- neither passes.
+    """
     a, b, c, d = int(x0), int(y0), int(x1), int(y1)
-    g, k = GAP, STRIP
-    if c - a < 2 * (k + g) + 2 or d - b < 2 * (k + g) + 2:
+    if c - a < 2 * (STRIP + GAP) + 2 or d - b < 2 * (STRIP + GAP) + 2:
         return None
-    worst = 99.0
-    # (strip just inside, strip just outside or None when the side is the frame's own edge). Each strip
-    # keeps GAP pixels off the line, so a line found a pixel or two off still reads both sides right.
-    for inside, outside in (
-            (still[b:d, a + g:a + g + k], still[b:d, max(0, a - g - k):a - g] if a - g > 0 else None),
-            (still[b:d, c - g - k:c - g], still[b:d, c + g:c + g + k] if c + g < W else None),
-            (still[b + g:b + g + k, a:c], still[max(0, b - g - k):b - g, a:c] if b - g > 0 else None),
-            (still[d - g - k:d - g, a:c], still[d + g:d + g + k, a:c] if d + g < H else None)):
+    strips = (
+        (still[b:d, a + GAP:a + GAP + STRIP],
+         still[b:d, max(0, a - GAP - STRIP):a - GAP] if a - GAP > 0 else None),
+        (still[b:d, c - GAP - STRIP:c - GAP],
+         still[b:d, c + GAP:c + GAP + STRIP] if c + GAP < W else None),
+        (still[b + GAP:b + GAP + STRIP, a:c],
+         still[max(0, b - GAP - STRIP):b - GAP, a:c] if b - GAP > 0 else None),
+        (still[d - GAP - STRIP:d - GAP, a:c],
+         still[d + GAP:d + GAP + STRIP, a:c] if d + GAP < H else None),
+    )
+    weakest = 99.0
+    for inside, outside in strips:
         inner = float(np.median(inside))
         if inner > cut:
-            return None                # the game reaches inside this side: the box is too big
+            return None                  # game reaches inside: box too big
         if outside is not None and outside.size:
-            worst = min(worst, float(np.median(outside)) / (inner + 1.0))
-    return worst if worst >= CONTRAST else None
+            weakest = min(weakest, float(np.median(outside)) / (inner + 1.0))
+    return weakest if weakest >= CONTRAST else None
 
 
 def _local(vpeaks, hpeaks, still, light, lines=None):
-    """Every rectangle the straight lines can make, that looks like a camera set into the game.
+    """Every rectangle the candidate lines make that reads as a cam, best first.
 
-    `lines` are the candidate sides from `_lines`; without them only the lines that stand out over the
-    whole frame are used. Returns them best first: the box whose borders most clearly separate a still
-    picture from the moving game, then the one with the strongest weakest line, then the bigger."""
+    Ranking: clearest separation from the game, then strongest weakest border,
+    then larger. A box needs at least two borders of its own, or it is just
+    the frame.
+    """
     game = float(np.median(still))
     cut = max(STILL_MIN, STILL_FRAC * game)
-    vs, hs = lines if lines else ({float(x): s for x, s in vpeaks}, {float(y): s for y, s in hpeaks})
-    xs = sorted({0.0, float(W)} | set(vs))
-    ys = sorted({0.0, float(H)} | set(hs))
-    out = []
+    vertical, horizontal = lines if lines else (
+        {float(x): s for x, s in vpeaks}, {float(y): s for y, s in hpeaks})
+    xs = sorted({0.0, float(W)} | set(vertical))
+    ys = sorted({0.0, float(H)} | set(horizontal))
+    candidates = []
     for i, x0 in enumerate(xs):
         for x1 in xs[i + 1:]:
             if not (MIN_SIZE <= (x1 - x0) / W <= MAX_SIZE):
                 continue
-            wscore = [vs[v] for v in (x0, x1) if v in vs]
+            side_scores = [vertical[v] for v in (x0, x1) if v in vertical]
             for j, y0 in enumerate(ys):
                 for y1 in ys[j + 1:]:
-                    score = wscore + [hs[v] for v in (y0, y1) if v in hs]
-                    if len(score) < 2:
-                        continue       # a box needs two borders of its own, or it is just the frame
+                    scores = side_scores + [horizontal[v] for v in (y0, y1) if v in horizontal]
+                    if len(scores) < 2:
+                        continue
                     moving = _plausible(x0, y0, x1, y1, still, light, game)
                     if moving is None:
                         continue
                     clear = _sides(x0, y0, x1, y1, still, cut)
                     if clear is None:
                         continue
-                    key = (min(clear, 4.0), min(score), (x1 - x0) * (y1 - y0))
-                    out.append({"key": key, "x": x0, "y": y0, "x1": x1, "y1": y1,
-                                "score": round(min(score), 2), "moving": moving})
-    return sorted(out, key=lambda c: c["key"], reverse=True)
+                    candidates.append({
+                        "key": (min(clear, 4.0), min(scores), (x1 - x0) * (y1 - y0)),
+                        "x": x0, "y": y0, "x1": x1, "y1": y1,
+                        "score": round(min(scores), 2), "moving": moving})
+    return sorted(candidates, key=lambda cand: cand["key"], reverse=True)
 
 
 def _overlap(a, box) -> float:
-    """How much two boxes cover the same ground: 1 when they are the same, 0 when they do not touch."""
-    ax0, ay0, ax1, ay1 = a["x"], a["y"], a["x1"], a["y1"]
+    """Intersection-over-union of a measured box and a hint given as shares."""
     bx, by, bw, bh = box
-    bx0, by0, bx1, by1 = bx * W, by * H, (bx + bw) * W, (by + bh) * H
-    ix = max(0.0, min(ax1, bx1) - max(ax0, bx0))
-    iy = max(0.0, min(ay1, by1) - max(ay0, by0))
-    inter = ix * iy
-    union = (ax1 - ax0) * (ay1 - ay0) + (bx1 - bx0) * (by1 - by0) - inter
-    return inter / union if union > 0 else 0.0
+    hint = (bx * W, by * H, (bx + bw) * W, (by + bh) * H)
+    inter_w = max(0.0, min(a["x1"], hint[2]) - max(a["x"], hint[0]))
+    inter_h = max(0.0, min(a["y1"], hint[3]) - max(a["y"], hint[1]))
+    intersection = inter_w * inter_h
+    union = ((a["x1"] - a["x"]) * (a["y1"] - a["y"])
+             + (hint[2] - hint[0]) * (hint[3] - hint[1]) - intersection)
+    return intersection / union if union > 0 else 0.0
 
 
-def _full_frame(path: str | Path) -> np.ndarray | None:
-    """One grey frame at full size, from the middle of the video: where the borders are measured."""
-    w, h = _size(path)
-    if not w or not h:
-        return None
-    try:
-        raw = subprocess.run(
-            ["ffmpeg", "-v", "error", "-ss", f"{max(0.0, _duration(path) / 2.0):.1f}", "-i", str(path),
-             "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
-            capture_output=True, timeout=120).stdout or b""
-    except Exception:  # noqa: BLE001
-        return None
-    if len(raw) < w * h:
-        return None
-    return np.frombuffer(raw[:w * h], dtype=np.uint8).reshape(h, w).astype(np.float32)
-
-
+# ------------------------------------------------------------------ snapping to real borders
 def _best(profile: np.ndarray, approx: float, span: float) -> float:
-    """The strongest change near a guessed line."""
-    lo, hi = max(0, int(approx - span)), min(len(profile), int(approx + span) + 1)
-    seg = profile[lo:hi]
-    return float(lo + seg.argmax()) if len(seg) else float(approx)
+    """Strongest change near a guessed line."""
+    lo = max(0, int(approx - span))
+    hi = min(len(profile), int(approx + span) + 1)
+    segment = profile[lo:hi]
+    return float(lo + segment.argmax()) if len(segment) else float(approx)
 
 
 def _snap(path: str | Path, box, w: int, h: int, span: float = 0.0):
-    """A box on the small grid, put onto the borders that are really in the picture.
+    """Move a thumbnail-grid box onto the borders actually in the picture.
 
-    A border the small grid found is a pixel or two out; a box a model proposed can be a good part of the
-    frame out, which is what `span` is for. A side within a hair of the frame's own edge is the edge."""
+    ``span`` widens the search for a model-proposed box, which can be a good
+    part of the frame out; a side within a hair of the frame edge is the edge.
+    """
     frame = _full_frame(path)
     if frame is None:
         return None
-    fh, fw = frame.shape
-    col = np.abs(np.diff(frame, axis=1)).sum(axis=0)
-    row = np.abs(np.diff(frame, axis=0)).sum(axis=1)
-    # The small grid is a quarter of the picture, so a border found on it is a few pixels out; one the
-    # model proposed can be a good part of the frame out, which is what `span` is for.
-    spread = max(4.0, span * max(fw, fh), 1.5 * max(fw / W, fh / H))
+    frame_h, frame_w = frame.shape
+    column_change = np.abs(np.diff(frame, axis=1)).sum(axis=0)
+    row_change = np.abs(np.diff(frame, axis=0)).sum(axis=1)
+    spread = max(4.0, span * max(frame_w, frame_h), 1.5 * max(frame_w / W, frame_h / H))
 
     def line(profile, approx, edge, extent):
         if abs(approx - edge) <= EDGE_FLUSH * extent:
@@ -339,23 +353,18 @@ def _snap(path: str | Path, box, w: int, h: int, span: float = 0.0):
         return _best(profile, approx, spread)
 
     x0, y0, x1, y1 = box
-    return (line(col, x0 * fw / W, 0, fw), line(row, y0 * fh / H, 0, fh),
-            line(col, x1 * fw / W, fw, fw), line(row, y1 * fh / H, fh, fh))
+    return (line(column_change, x0 * frame_w / W, 0, frame_w),
+            line(row_change, y0 * frame_h / H, 0, frame_h),
+            line(column_change, x1 * frame_w / W, frame_w, frame_w),
+            line(row_change, y1 * frame_h / H, frame_h, frame_h))
 
 
 def _corner(x0, y0, x1, y1, w, h) -> str:
-    """What part of the frame the box is on: its corner, its edge, or the middle."""
-    near = EDGE_FLUSH
-    left, right = x0 <= w * near, x1 >= w * (1 - near)
-    top, bottom = y0 <= h * near, y1 >= h * (1 - near)
-    if left and top:
-        return "top-left"
-    if right and top:
-        return "top-right"
-    if left and bottom:
-        return "bottom-left"
-    if right and bottom:
-        return "bottom-right"
+    """Which part of the frame the box occupies: corner, edge or middle."""
+    left, right = x0 <= w * EDGE_FLUSH, x1 >= w * (1 - EDGE_FLUSH)
+    top, bottom = y0 <= h * EDGE_FLUSH, y1 >= h * (1 - EDGE_FLUSH)
+    if (left or right) and (top or bottom):
+        return ("top" if top else "bottom") + "-" + ("left" if left else "right")
     if left or right:
         return "right" if right else "left"
     if top or bottom:
@@ -364,7 +373,7 @@ def _corner(x0, y0, x1, y1, w, h) -> str:
 
 
 def _finish(path: str | Path, found: dict, w: int, h: int, still: np.ndarray) -> dict | None:
-    """The box in source pixels, with how sure it is that this is really a camera."""
+    """The box in source pixels, with how sure it is that this is a camera."""
     snapped = _snap(path, (found["x"], found["y"], found["x1"], found["y1"]), w, h)
     if not snapped:
         return None
@@ -374,26 +383,17 @@ def _finish(path: str | Path, found: dict, w: int, h: int, still: np.ndarray) ->
     inside = still[int(found["y"]):int(found["y1"]), int(found["x"]):int(found["x1"])]
     game = float(np.median(still))
     moving = float(np.median(inside)) if inside.size else 99.0
-    # sure of it when the picture inside hardly moves while the game around it is racing
-    conf = "high" if moving <= max(3.0, 0.25 * game) else "low"
-    return {"x": int(round(x0)), "y": int(round(y0)), "w": int(round(x1 - x0)), "h": int(round(y1 - y0)),
-            "corner": _corner(x0, y0, x1, y1, w, h), "score": found.get("score", 0.0), "conf": conf}
+    # Sure of it when the picture inside hardly moves while the game races.
+    confidence = "high" if moving <= max(3.0, 0.25 * game) else "low"
+    return {"x": int(round(x0)), "y": int(round(y0)),
+            "w": int(round(x1 - x0)), "h": int(round(y1 - y0)),
+            "corner": _corner(x0, y0, x1, y1, w, h),
+            "score": found.get("score", 0.0), "conf": confidence}
 
 
-def _frame_jpeg(path: str | Path, width: int = 768) -> bytes:
-    """One frame of the stream, small, as a JPEG: what a model is shown."""
-    try:
-        return subprocess.run(
-            ["ffmpeg", "-v", "error", "-ss", f"{max(0.0, _duration(path) / 2.0):.1f}", "-i", str(path),
-             "-frames:v", "1", "-vf", f"scale={width}:-2", "-pix_fmt", "yuvj420p", "-q:v", "4",
-             "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
-            capture_output=True, timeout=120).stdout or b""
-    except Exception:  # noqa: BLE001
-        return b""
-
-
+# ------------------------------------------------------------------ the AI hint, verified
 def _asked(path: str | Path, ask):
-    """One frame to the model: (did it look, its box as parts of the frame or None)."""
+    """Show one frame to the model: (did it look, its box as shares or None)."""
     jpeg = _frame_jpeg(path)
     if not jpeg:
         return False, None
@@ -404,11 +404,27 @@ def _asked(path: str | Path, ask):
     return bool(answer.get("looked")), answer.get("box")
 
 
-def _seen(path: str | Path, box, w: int, h: int, still: np.ndarray, light: np.ndarray) -> dict | None:
-    """A box the model proposed, put onto the picture's real borders and checked like any other.
+def _hint(box):
+    """A hint as four finite shares, or None when it cannot be read as a box.
 
-    A model reads a picture well but places a box roughly, and it can be wrong about the whole thing. So
-    its box is only believed where the borders are really there and the picture inside really is still."""
+    A malformed hint must neither crash the search nor be mistaken for
+    "there is no webcam": it is simply not a hint.
+    """
+    try:
+        values = tuple(float(v) for v in box)
+    except (TypeError, ValueError):
+        return None
+    if len(values) != 4 or not all(np.isfinite(values)):
+        return None
+    return values
+
+
+def _seen(path: str | Path, box, w: int, h: int, still: np.ndarray, light: np.ndarray) -> dict | None:
+    """A model-proposed box, snapped to real borders and checked like any other.
+
+    The model has already said a person is here, so the inside may move more
+    than a measured box would allow -- but it may not be the game itself.
+    """
     fx, fy, fw, fh = box
     snapped = _snap(path, (fx * W, fy * H, (fx + fw) * W, (fy + fh) * H), w, h, span=0.12)
     if not snapped:
@@ -417,24 +433,20 @@ def _seen(path: str | Path, box, w: int, h: int, still: np.ndarray, light: np.nd
     if x1 - x0 < w * MIN_SIZE or y1 - y0 < h * MIN_SIZE:
         return None
     small = (x0 * W / w, y0 * H / h, x1 * W / w, y1 * H / h)
-    # The model has already said a person is here, so the picture inside is allowed to move more than a
-    # measured box would be; what it may not be is the game itself.
     if _plausible(*small, still, light, float(np.median(still)), share=1.0) is None:
         return None
-    found = {"x": small[0], "y": small[1], "x1": small[2], "y1": small[3], "score": 0.0}
-    return _finish(path, found, w, h, still)
+    return _finish(path, {"x": small[0], "y": small[1], "x1": small[2], "y1": small[3],
+                          "score": 0.0}, w, h, still)
 
 
 def detect(path: str | Path, ask=None) -> dict | None:
-    """The facecam's box in the source, in source pixels, or None.
+    """The facecam's box in source pixels (x, y, w, h, corner, score, conf), or None.
 
-    The box is given as x, y, width, height, with the confidence in "score" and
-    how sure we are that it is a camera in "conf".
-
-    `ask` is shown one frame of the stream and says where the webcam is (brain.look_for_facecam). Its
-    answer is measured again on the picture before it is believed, so a model that is wrong costs the
-    search an idea, not a broken clip. Without `ask` nothing outside the file is looked at, which is how
-    the tests run and how a job with no AI set still works."""
+    ``ask`` is shown one frame and says where the webcam is
+    (brain.look_for_facecam). Its answer is measured again before it is
+    believed. Without ``ask`` nothing outside the file is consulted, which is
+    how the tests run and how a job with no AI set still works.
+    """
     frames = _frames(path)
     if len(frames) < 4:
         return None
@@ -443,54 +455,52 @@ def detect(path: str | Path, ask=None) -> dict | None:
         return None
     still = _stillness(frames)
     light = frames.astype(np.float32).mean(axis=0)
-    looked, hinted = (False, None)
+
+    looked, hinted = False, None
     if ask is not None:
-        looked, hinted = _asked(path, ask)
-        if looked and not hinted:
-            return None                    # it looked, and there is no webcam on this stream
-    vx, hy = _profiles(frames)
-    vpeaks, hpeaks = _peaks(vx, 40), _peaks(hy, 40)
+        looked, raw_hint = _asked(path, ask)
+        hinted = _hint(raw_hint) if raw_hint else None
+        if looked and not raw_hint:
+            return None                  # it looked: there is no webcam here
+        if raw_hint and hinted is None:
+            looked = False               # unreadable hint: search unaided
+
+    column_profile, row_profile = _profiles(frames)
+    vpeaks, hpeaks = _peaks(column_profile, 40), _peaks(row_profile, 40)
     lines = _lines(*_edge_maps(frames), vpeaks, hpeaks) if (vpeaks or hpeaks) else None
     found = _local(vpeaks, hpeaks, still, light, lines) if lines and (lines[0] or lines[1]) else []
+
     if looked and hinted:
-        # The model is better than any measurement at saying "that is a person", and worse at saying
-        # exactly where the lines are. So it picks which of the measured boxes it is, and only if it
+        # The model picks which measured box is the person; only when it
         # matches none of them is its own box measured and used.
-        match = max(found, key=lambda c: _overlap(c, hinted)) if found else None
+        match = max(found, key=lambda cand: _overlap(cand, hinted)) if found else None
         if match and _overlap(match, hinted) >= MATCH:
             return _finish(path, match, w, h, still)
         seen = _seen(path, hinted, w, h, still, light)
         if seen:
             return seen
-    if not found:
-        return None
-    return _finish(path, found[0], w, h, still)
+    return _finish(path, found[0], w, h, still) if found else None
 
 
-# ---------------------------------------------------------------- the streamer's face (styles with the cam)
-#
-# A style that shows the streamer's cam needs the cam box as shares of the frame (0-1), from find(). It is found
-# three ways, best first:
-#   1. the AI is shown a frame and points at the cam; its box is checked (the streamer's face must be in it) and
-#      each edge is snapped onto the cam's real border;
-#   2. a face that stays in the same place across frames is the streamer (OpenCV's small YuNet face model, on the
-#      processor: free, no service, about a second); the box around it comes from the lines that stay still while
-#      the game moves, or from the face's size;
-#   3. without OpenCV, the still-border search above (detect).
-# A step is skipped when what it needs is not there (no AI set up, an AI that can't read pictures, no OpenCV), so
-# this always works without a GPU and without any AI.
-
+# ------------------------------------------------------------------ shares-of-frame finder
+# Styles that show the cam large need the box as shares of the frame. Order:
+#   1. the AI on a real frame, checked against a face and snapped to borders;
+#   2. a face that stays in one place (YuNet on CPU: free, about a second),
+#      boxed by the lines that stay still around it, or by the face's size;
+#   3. the still-border search above.
+# Any step whose ingredients are missing is skipped, so this works with no
+# GPU and no AI at all -- and never silently substitutes a fixed corner crop.
 FW, FH = 1280, 720      # frames for the face finder are looked at this size
-FRAME_EDGE = 0.8        # the frame's own edge as a side of the box: likely, but a real line close by is better
-YUNET = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2023mar.onnx"   # OpenCV's face finder (MIT)
+FRAME_EDGE = 0.8        # frame edge as a box side: likely, but a real line wins
+YUNET = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2023mar.onnx"
 
 
 def _cv2():
-    """OpenCV, or None when it is not installed (the face finder is then skipped)."""
+    """OpenCV, or None when it is not installed/working (face step skipped)."""
     try:
         import cv2
         return cv2
-    except ImportError:
+    except Exception:  # noqa: BLE001 - a broken optional install is still optional
         return None
 
 
@@ -499,45 +509,70 @@ def _no_window() -> int:
     return NO_WINDOW
 
 
+def _existing(paths):
+    return [str(p) for p in paths if Path(p).is_file()]
+
+
 def _greys(paths, n=10):
-    """Grey FW x FH frames spread over the files (ffmpeg jumps straight to each moment)."""
-    out = []
-    paths = [str(p) for p in paths if Path(p).is_file()]
-    if not paths:
-        return out
-    per = max(1, -(-n // len(paths)))
-    for p in paths:
-        dur = _duration(p)
-        for t in ([dur * (i + 1) / (per + 1) for i in range(per)] if dur > 1 else [0.0]):
+    """Grey FW x FH frames spread over the files (ffmpeg seeks to each moment)."""
+    files = _existing(paths)
+    if not files:
+        return []
+    per_file = max(1, -(-n // len(files)))
+    frames = []
+    for path in files:
+        seconds = _duration(path)
+        moments = ([seconds * (i + 1) / (per_file + 1) for i in range(per_file)]
+                   if seconds > 1 else [0.0])
+        for moment in moments:
             try:
-                raw = subprocess.run(["ffmpeg", "-v", "quiet", "-ss", f"{t:.2f}", "-i", p, "-frames:v", "1",
-                                      "-vf", f"scale={FW}:{FH}", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
-                                     capture_output=True, timeout=30, creationflags=_no_window()).stdout
+                raw = subprocess.run(
+                    ["ffmpeg", "-v", "quiet", "-ss", f"{moment:.2f}", "-i", path,
+                     "-frames:v", "1", "-vf", f"scale={FW}:{FH}",
+                     "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+                    capture_output=True, timeout=30, creationflags=_no_window()).stdout
             except (subprocess.SubprocessError, OSError):
                 continue
             if len(raw) == FW * FH:
-                out.append(np.frombuffer(raw, np.uint8).reshape(FH, FW))
-            if len(out) >= n:
-                return out
-    return out
+                frames.append(np.frombuffer(raw, np.uint8).reshape(FH, FW))
+            if len(frames) >= n:
+                return frames
+    return frames
 
 
 def _faces(grays):
-    """The faces in each frame, as (x, y, w, h). OpenCV's small neural face finder (YuNet): it tells real faces from
-    profile pictures, emotes and drawings far better than the older one, which is kept for when it isn't there."""
+    """Faces per frame as (x, y, w, h), square-normalised.
+
+    YuNet tells real faces from profile pictures, emotes and drawings far
+    better than the Haar cascade, which remains the fallback. A detector
+    that errors yields no faces rather than failing the clip.
+    """
     cv2 = _cv2()
     if cv2 is None:
         return [[] for _ in grays]
     if YUNET.is_file() and hasattr(cv2, "FaceDetectorYN"):
-        det = cv2.FaceDetectorYN.create(str(YUNET), "", (FW, FH), 0.75, 0.3, 50)
-        found = []
-        for g in grays:
-            _, fs = det.detect(cv2.cvtColor(g, cv2.COLOR_GRAY2BGR))
-            found.append([(int(f[0]), int(f[1]), int(max(f[2], f[3])), int(max(f[2], f[3]))) for f in (fs if fs is not None else [])
-                          if f[2] >= 14])
-        return found
-    finder = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    return [[tuple(int(v) for v in f) for f in finder.detectMultiScale(g, 1.1, 5, minSize=(22, 22))] for g in grays]
+        try:
+            detector = cv2.FaceDetectorYN.create(str(YUNET), "", (FW, FH), 0.75, 0.3, 50)
+            per_frame = []
+            for grey in grays:
+                _, found = detector.detect(cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR))
+                faces = []
+                for face in (found if found is not None else []):
+                    if face[2] >= 14:
+                        side = int(max(face[2], face[3]))
+                        faces.append((int(face[0]), int(face[1]), side, side))
+                per_frame.append(faces)
+            return per_frame
+        except Exception:  # noqa: BLE001 - fall through to the cascade
+            pass
+    try:
+        finder = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        return [[tuple(int(v) for v in face)
+                 for face in finder.detectMultiScale(grey, 1.1, 5, minSize=(22, 22))]
+                for grey in grays]
+    except Exception:  # noqa: BLE001
+        return [[] for _ in grays]
 
 
 AI_CAM = """This is a frame, {w} x {h} pixels, from a gaming or streaming video.
@@ -552,77 +587,106 @@ Answer with JSON only: {{"found": true, "box_2d": [ymin, xmin, ymax, xmax]}} or 
 
 
 def _picture(paths) -> bytes:
-    """One colour frame (JPEG, FW x FH) from the middle of the first file that can be read, for the AI."""
-    for p in [str(p) for p in paths if Path(p).is_file()]:
+    """One colour JPEG frame (FW x FH) from the middle of the first readable file."""
+    for path in _existing(paths):
         try:
-            jpg = subprocess.run(["ffmpeg", "-v", "quiet", "-ss", f"{max(0.0, _duration(p) / 2):.2f}", "-i", p, "-frames:v", "1",
-                                  "-vf", f"scale={FW}:{FH}", "-q:v", "3", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
-                                 capture_output=True, timeout=30, creationflags=_no_window()).stdout
+            jpeg = subprocess.run(
+                ["ffmpeg", "-v", "quiet", "-ss", f"{max(0.0, _duration(path) / 2):.2f}",
+                 "-i", path, "-frames:v", "1", "-vf", f"scale={FW}:{FH}", "-q:v", "3",
+                 "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+                capture_output=True, timeout=30, creationflags=_no_window()).stdout
         except (subprocess.SubprocessError, OSError):
             continue
-        if jpg[:2] == b"\xff\xd8":
-            return jpg
+        if jpeg[:2] == b"\xff\xd8":
+            return jpeg
     return b""
 
 
 def _snap_lines(box, grays):
-    """Each edge of a box (pixels) moved onto the cam's real border when one is close: a line that stays put in most
-    frames, along that side, within 3% of the frame; or the frame's own edge within 1.5%."""
+    """Move each edge onto the cam's real border when one is close.
+
+    A border is a line present in most frames along that side, within 3% of
+    the frame; the frame's own edge wins within 1.5%. Snapping to the inside
+    of the drawn border is what keeps overlay frames/shadows (and a sliver
+    of game) out of the enlarged cam panel.
+    """
     cv2 = _cv2()
     if cv2 is None or len(grays) < 2:
         return box
-    E = np.mean([cv2.Canny(x, 60, 160) > 0 for x in grays], axis=0)
-    l, t, r, b = box
+    try:
+        edge_share = np.mean([cv2.Canny(grey, 60, 160) > 0 for grey in grays], axis=0)
+    except Exception:  # noqa: BLE001
+        return box
+    left, top, right, bottom = box
 
-    def best_col(c0, a, b2):
-        lo, hi = int(max(0, c0 - FW * 0.03)), int(min(FW - 1, c0 + FW * 0.03))
-        cands = [(float(E[int(a):int(b2), c].mean()), -abs(c - c0), c) for c in range(lo, hi + 1)] if b2 > a else []
-        good = [x for x in cands if x[0] > 0.45]
-        return max(good, key=lambda x: x[1])[2] if good else c0           # the line nearest the AI's edge
+    def nearest_column(guess, y0, y1):
+        if y1 <= y0:
+            return guess
+        lo = int(max(0, guess - FW * 0.03))
+        hi = int(min(FW - 1, guess + FW * 0.03))
+        strong = [c for c in range(lo, hi + 1)
+                  if float(edge_share[int(y0):int(y1), c].mean()) > 0.45]
+        return min(strong, key=lambda c: abs(c - guess)) if strong else guess
 
-    def best_row(r0, a, b2):
-        lo, hi = int(max(0, r0 - FH * 0.03)), int(min(FH - 1, r0 + FH * 0.03))
-        cands = [(float(E[rr, int(a):int(b2)].mean()), -abs(rr - r0), rr) for rr in range(lo, hi + 1)] if b2 > a else []
-        good = [x for x in cands if x[0] > 0.45]
-        return max(good, key=lambda x: x[1])[2] if good else r0
-    l2, r2 = best_col(l, t, b), best_col(r, t, b)
-    t2, b2 = best_row(t, l2, r2), best_row(b, l2, r2)
-    l2 = 0 if l2 < FW * 0.015 else l2
-    t2 = 0 if t2 < FH * 0.015 else t2
-    r2 = FW if r2 > FW * 0.985 else r2
-    b2 = FH if b2 > FH * 0.985 else b2
-    return (l2, t2, r2, b2) if r2 - l2 > FW * 0.05 and b2 - t2 > FH * 0.05 else box
+    def nearest_row(guess, x0, x1):
+        if x1 <= x0:
+            return guess
+        lo = int(max(0, guess - FH * 0.03))
+        hi = int(min(FH - 1, guess + FH * 0.03))
+        strong = [r for r in range(lo, hi + 1)
+                  if float(edge_share[r, int(x0):int(x1)].mean()) > 0.45]
+        return min(strong, key=lambda r: abs(r - guess)) if strong else guess
+
+    left, right = nearest_column(left, top, bottom), nearest_column(right, top, bottom)
+    top, bottom = nearest_row(top, left, right), nearest_row(bottom, left, right)
+    left = 0 if left < FW * 0.015 else left
+    top = 0 if top < FH * 0.015 else top
+    right = FW if right > FW * 0.985 else right
+    bottom = FH if bottom > FH * 0.985 else bottom
+    if right - left > FW * 0.05 and bottom - top > FH * 0.05:
+        return (left, top, right, bottom)
+    return box
 
 
 def _ask_cam(jpeg: bytes):
-    """The AI's answer about one frame: (looked, (left, top, right, bottom) in FW x FH pixels, or None).
-    Any AI provider that reads pictures will do (studio/ai.py); one that can't leaves `looked` False."""
+    """The AI on one frame: (looked, (left, top, right, bottom) in FW x FH, or None).
+
+    Any provider that reads pictures will do (studio/ai.py); one that cannot
+    leaves ``looked`` False so the local finder decides.
+    """
     import json
     import re
     from . import ai, usage
     text, sent, wrote = ai.see(AI_CAM.format(w=FW, h=FH), jpeg)
     if sent or wrote:
         usage.record(sent, wrote, "Finding the streamer's cam")
-    m = re.search(r"\{.*\}", text or "", re.S)
+    match = re.search(r"\{.*\}", text or "", re.S)
     try:
-        out = json.loads(m.group(0)) if m else None
+        answer = json.loads(match.group(0)) if match else None
     except ValueError:
-        out = None
-    if not isinstance(out, dict):
+        answer = None
+    if not isinstance(answer, dict):
         return False, None
-    if not out.get("found"):
+    if not answer.get("found"):
         return True, None
     try:
-        y0, x0, y1, x1 = (max(0.0, min(1000.0, float(v))) for v in out.get("box_2d")[:4])
+        y0, x0, y1, x1 = (max(0.0, min(1000.0, float(v))) for v in answer.get("box_2d")[:4])
     except (TypeError, ValueError, IndexError):
         return False, None
     return True, (x0 / 1000 * FW, y0 / 1000 * FH, x1 / 1000 * FW, y1 / 1000 * FH)
 
 
+def _share(value) -> float:
+    return round(max(0.0, min(1.0, value)), 4)
+
+
 def find_ai(paths, grays=None):
-    """The cam as the AI sees it on a real frame, checked: it must hold the streamer's face (when our face finder sees
-    one), and each edge is snapped onto the border. (box, True) / (None, True) when the AI says there is no cam /
-    (None, False) when the AI couldn't be asked (none set up, or it can't read pictures)."""
+    """The cam as the AI sees it, checked: (box, True), (None, True) for "no
+    cam", or (None, False) when the AI could not be asked / not believed.
+
+    Belief requires a cam-sized box holding the streamer's face (when our
+    face finder sees one); edges are then snapped onto the real border.
+    """
     jpeg = _picture(paths)
     if not jpeg:
         return None, False
@@ -634,21 +698,26 @@ def find_ai(paths, grays=None):
         return None, False
     if box is None:
         return None, True
-    if box[2] - box[0] < FW * 0.04 or box[3] - box[1] < FH * 0.04 or (box[2] - box[0]) * (box[3] - box[1]) > FW * FH * 0.6:
-        return None, False                         # a box that can't be a cam over a game
+    width, height = box[2] - box[0], box[3] - box[1]
+    if width < FW * 0.04 or height < FH * 0.04 or width * height > FW * FH * 0.6:
+        return None, False               # cannot be a cam over a game
     grays = grays if grays is not None else _greys(paths, 8)
-    faces = [f for fs in _faces(grays) for f in fs] if grays else []
-    if faces and not any(box[0] <= x + w / 2 <= box[2] and box[1] <= y + h / 2 <= box[3] for x, y, w, h in faces):
-        return None, False                         # no face in it: not the cam (our own finder decides)
-    l, t, r, b = _snap_lines(box, grays or [])
-    rr = lambda v: round(max(0.0, min(1.0, v)), 4)                       # noqa: E731
-    return {"x": rr(l / FW), "y": rr(t / FH), "w": rr((r - l) / FW), "h": rr((b - t) / FH)}, True
+    faces = [face for per_frame in _faces(grays) for face in per_frame] if grays else []
+    if faces and not any(box[0] <= x + w / 2 <= box[2] and box[1] <= y + h / 2 <= box[3]
+                         for x, y, w, h in faces):
+        return None, False               # no face in it: not the cam
+    left, top, right, bottom = _snap_lines(box, grays or [])
+    return {"x": _share(left / FW), "y": _share(top / FH),
+            "w": _share((right - left) / FW), "h": _share((bottom - top) / FH)}, True
 
 
 def find(paths, n=10, ai=True):
-    """The streamer's cam as shares of the frame ({"x", "y", "w", "h"}, 0-1), or None when there's no separate
-    camera (no face, or the whole picture is the camera). Asked of the AI on a real frame (checked and snapped) when
-    one is set up, else found by our own face finder, else by the still borders (detect)."""
+    """The streamer's cam as shares of the frame, or None.
+
+    None means there is no separate camera (no face, or the whole picture is
+    the camera) -- callers then use a full-frame layout rather than a guessed
+    corner crop.
+    """
     if ai:
         box, asked = find_ai(paths)
         if asked:
@@ -657,19 +726,25 @@ def find(paths, n=10, ai=True):
 
 
 def _by_borders(paths):
-    """detect() on the first file that has a sure answer, as shares of the frame."""
-    for p in [p for p in paths if Path(p).is_file()]:
-        box = detect(p)
+    """detect() on the first file with a confident answer, as shares."""
+    for path in _existing(paths):
+        box = detect(path)
         if box and box.get("conf") == "high":
-            w, h = _size(p)
+            w, h = _size(path)
             if w and h:
-                return clean({"x": box["x"] / w, "y": box["y"] / h, "w": box["w"] / w, "h": box["h"] / h})
+                return clean({"x": box["x"] / w, "y": box["y"] / h,
+                              "w": box["w"] / w, "h": box["h"] / h})
     return None
 
 
 def find_local(paths, n=10):
-    """Our own face finder (OpenCV): a face that stays in one place is the streamer, and the box around it is the
-    cam. Without OpenCV, the still-border search (detect) instead."""
+    """Our own finder: a face that stays in one place is the streamer.
+
+    The box around it comes from lines that stay still while the game moves;
+    when no border is clear (cam background like the game's) a 16:9 box is
+    sized from the face instead, flush with a near edge -- sized from the
+    face, not over-zoomed onto it. Without OpenCV, the still-border search.
+    """
     cv2 = _cv2()
     if cv2 is None:
         return _by_borders(paths)
@@ -677,116 +752,136 @@ def find_local(paths, n=10):
     if len(grays) < 3:
         return None
     faces = _faces(grays)
-    big = sum(1 for fs in faces if any(f[2] > FW * 0.22 for f in fs))
-    if big >= len(grays) / 2:
-        return None                    # the whole picture is the camera (talking, IRL): nothing to cut out
-    groups = []                        # faces that stay in one place, across frames
-    for fs in faces:
-        for (x, y, w, h) in fs:
+    whole_picture = sum(1 for per_frame in faces
+                        if any(face[2] > FW * 0.22 for face in per_frame))
+    if whole_picture >= len(grays) / 2:
+        return None                      # just chatting / IRL: nothing to cut out
+
+    # Group faces that stay in one place across frames (running mean centre).
+    groups = []
+    for per_frame in faces:
+        for x, y, w, h in per_frame:
             if w > FW * 0.22:
                 continue
             cx, cy = x + w / 2, y + h / 2
-            g = next((g for g in groups if abs(g["cx"] - cx) < FW * 0.04 and abs(g["cy"] - cy) < FH * 0.06), None)
-            if g:
-                g["n"] += 1
-                g["cx"] += (cx - g["cx"]) / g["n"]
-                g["cy"] += (cy - g["cy"]) / g["n"]
-                g["w"] += (w - g["w"]) / g["n"]
-            else:
+            group = next((g for g in groups
+                          if abs(g["cx"] - cx) < FW * 0.04
+                          and abs(g["cy"] - cy) < FH * 0.06), None)
+            if group is None:
                 groups.append({"cx": cx, "cy": cy, "w": float(w), "n": 1})
+            else:
+                group["n"] += 1
+                for key, value in (("cx", cx), ("cy", cy), ("w", float(w))):
+                    group[key] += (value - group[key]) / group["n"]
     groups = [g for g in groups if g["n"] >= max(2, len(grays) * 0.3)]
     if not groups:
         return None
-    # A real camera is alive: the face in it moves, blinks, the light changes, so its pixels differ from frame to
-    # frame. A profile picture, an emote or a face printed on the game's screen is the same in every frame. Faces
-    # that don't change are left out (unless nothing else is there).
-    for g in groups:
-        r = max(4, int(g["w"] * 0.5))
-        x0, x1 = int(max(0, g["cx"] - r)), int(min(FW, g["cx"] + r))
-        y0, y1 = int(max(0, g["cy"] - r)), int(min(FH, g["cy"] + r))
-        stack = np.stack([f[y0:y1, x0:x1].astype(np.float32) for f in grays])
-        g["alive"] = float(np.abs(stack - stack.mean(axis=0)).mean())
-    live = [g for g in groups if g["alive"] >= 2.5]
-    groups = live or groups
-    # faces seen in most of the frames (a passing face doesn't count), at most four
-    most = max(g["n"] for g in groups)
-    groups = sorted([g for g in groups if g["n"] >= most * 0.6], key=lambda g: (-g["n"], -g["w"]))[:4]
-    # Lines that stay put (in most frames): the camera box's border, but in a still scene the game's lines too. So
-    # whole boxes around the face are scored: all four sides on still lines (the frame's own edge counts), a webcam's
-    # shape (16:9 or 4:3), the face well inside, and a size that fits the face.
-    E = np.mean([cv2.Canny(x, 60, 160) > 0 for x in grays], axis=0)
-    Ex = np.maximum(np.maximum(E, np.roll(E, 1, 1)), np.roll(E, -1, 1))       # a line one pixel off still counts
-    Ey = np.maximum(np.maximum(E, np.roll(E, 1, 0)), np.roll(E, -1, 0))
 
-    def col(c, a, b):
-        return FRAME_EDGE if c <= 1 or c >= FW - 2 else float(Ex[max(0, a):min(FH, b), c].mean()) if b > a else 0.0
+    # A real camera is alive: the face moves, blinks, light shifts. A profile
+    # picture, emote or printed face is pixel-identical every frame.
+    for group in groups:
+        radius = max(4, int(group["w"] * 0.5))
+        x0, x1 = int(max(0, group["cx"] - radius)), int(min(FW, group["cx"] + radius))
+        y0, y1 = int(max(0, group["cy"] - radius)), int(min(FH, group["cy"] + radius))
+        stack = np.stack([frame[y0:y1, x0:x1].astype(np.float32) for frame in grays])
+        group["alive"] = float(np.abs(stack - stack.mean(axis=0)).mean())
+    groups = [g for g in groups if g["alive"] >= 2.5] or groups
+    most_seen = max(g["n"] for g in groups)
+    groups = sorted((g for g in groups if g["n"] >= most_seen * 0.6),
+                    key=lambda g: (-g["n"], -g["w"]))[:4]
+
+    # Lines present in most frames. In a still scene the game has such lines
+    # too, so whole boxes are scored (see _best_box), not single lines.
+    try:
+        edge_share = np.mean([cv2.Canny(grey, 60, 160) > 0 for grey in grays], axis=0)
+    except Exception:  # noqa: BLE001
+        return _by_borders(paths)
+    # A line one pixel off still counts.
+    edge_x = np.maximum(np.maximum(edge_share, np.roll(edge_share, 1, 1)),
+                        np.roll(edge_share, -1, 1))
+    edge_y = np.maximum(np.maximum(edge_share, np.roll(edge_share, 1, 0)),
+                        np.roll(edge_share, -1, 0))
+
+    def column(c, a, b):
+        if c <= 1 or c >= FW - 2:
+            return FRAME_EDGE
+        return float(edge_x[max(0, a):min(FH, b), c].mean()) if b > a else 0.0
 
     def row(r, a, b):
-        return FRAME_EDGE if r <= 1 or r >= FH - 2 else float(Ey[r, max(0, a):min(FW, b)].mean()) if b > a else 0.0
+        if r <= 1 or r >= FH - 2:
+            return FRAME_EDGE
+        return float(edge_y[r, max(0, a):min(FW, b)].mean()) if b > a else 0.0
 
     def picks(lo, hi, score, edge):
         lo, hi = int(max(0, lo)), int(min(edge - 1, hi))
-        vals = sorted(((score(i), i) for i in range(lo, hi + 1)), reverse=True)
-        out = []
-        for v, i in vals:
-            if v < 0.3 or len(out) >= 8:
+        ranked = sorted(((score(i), i) for i in range(lo, hi + 1)), reverse=True)
+        chosen = []
+        for value, place in ranked:
+            if value < 0.3 or len(chosen) >= 8:
                 break
-            if all(abs(i - j) > 6 for j in out):
-                out.append(i)
+            if all(abs(place - other) > 6 for other in chosen):
+                chosen.append(place)
         if lo <= 1:
-            out.append(0)
+            chosen.append(0)
         if hi >= edge - 2:
-            out.append(edge - 1)
-        return out or [int((lo + hi) / 2)]
+            chosen.append(edge - 1)
+        return chosen or [int((lo + hi) / 2)]
 
-    # of the live faces, the one with the most camera-like box around it (a game character in a cutscene is alive
-    # too, but has no camera box around it)
-    tried = [(_best_box(g["cx"], g["cy"], g["w"], col, row, picks), g) for g in groups]
-    (best, box, edges), g = max(tried, key=lambda x: x[0][0])
-    cx, cy, fw = g["cx"], g["cy"], g["w"]
-    # a box is trusted only when its sides really sit on lines (or the frame's edge); a cam with no clear border
-    # (its background like the game's) gets a 16:9 box from the face's size instead, flush with a near edge
+    # Of the live faces, the one with the most camera-like box around it: a
+    # game character in a cutscene is alive too, but has no camera box.
+    tried = [(_best_box(g["cx"], g["cy"], g["w"], column, row, picks), g) for g in groups]
+    (best, box, edges), group = max(tried, key=lambda item: item[0][0])
+    cx, cy, face_w = group["cx"], group["cy"], group["w"]
     if box is None or best < 0.4 or edges < 0.62:
-        bw = fw * 5.2
-        bh = bw * 9 / 16
-        left = 0 if cx - bw / 2 < FW * 0.04 else max(0, int(cx - bw / 2))
-        top = 0 if cy - bh * 0.45 < FH * 0.05 else max(0, int(cy - bh * 0.45))
-        box = (left, top, min(FW - left, int(bw)), min(FH - top, int(bh)))
+        box_w = face_w * 5.2
+        box_h = box_w * 9 / 16
+        left = 0 if cx - box_w / 2 < FW * 0.04 else max(0, int(cx - box_w / 2))
+        top = 0 if cy - box_h * 0.45 < FH * 0.05 else max(0, int(cy - box_h * 0.45))
+        box = (left, top, min(FW - left, int(box_w)), min(FH - top, int(box_h)))
     left, top, w, h = box
-    r = lambda v: round(max(0.0, min(1.0, v)), 4)                       # noqa: E731
-    return {"x": r(left / FW), "y": r(top / FH), "w": r(w / FW), "h": r(h / FH)}
+    return {"x": _share(left / FW), "y": _share(top / FH),
+            "w": _share(w / FW), "h": _share(h / FH)}
 
 
 def _best_box(cx, cy, fw, col, row, picks):
-    """(score, (left, top, width, height), how well its sides sit on lines) of the most camera-like box around a
-    face, or (-9, None, 0)."""
-    ya, yb, xa, xb = int(cy - fw * 1.2), int(cy + fw * 1.2), int(cx - fw * 1.2), int(cx + fw * 1.2)
-    # a cam's edge can sit right beside the face (a streamer at the side of their cam, two people in it)
-    L = picks(cx - fw * 7, cx - fw * 0.5, lambda c: col(c, ya, yb), FW)
-    R = picks(cx + fw * 0.5, cx + fw * 7, lambda c: col(c, ya, yb), FW)
-    T = picks(cy - fw * 4, cy - fw * 0.6, lambda r: row(r, xa, xb), FH)
-    B = picks(cy + fw * 0.6, cy + fw * 4, lambda r: row(r, xa, xb), FH)
+    """Most camera-like box around a face: (score, (left, top, w, h), edge fit).
+
+    All four sides on still lines (frame edge counts), a webcam shape
+    (16:9 or 4:3), the face well inside but not necessarily centred (two
+    people side by side, streamer at the side of their cam), and a size
+    that fits the face. The tighter of two fitting boxes wins.
+    """
+    ya, yb = int(cy - fw * 1.2), int(cy + fw * 1.2)
+    xa, xb = int(cx - fw * 1.2), int(cx + fw * 1.2)
+    # A cam edge can sit right beside the face.
+    lefts = picks(cx - fw * 7, cx - fw * 0.5, lambda c: col(c, ya, yb), FW)
+    rights = picks(cx + fw * 0.5, cx + fw * 7, lambda c: col(c, ya, yb), FW)
+    tops = picks(cy - fw * 4, cy - fw * 0.6, lambda r: row(r, xa, xb), FH)
+    bottoms = picks(cy + fw * 0.6, cy + fw * 4, lambda r: row(r, xa, xb), FH)
     best, box, edges = -9.0, None, 0.0
-    for l in L:
-        for r in R:
-            w = r - l
-            if w < fw * 2.2:
+    for left in lefts:
+        for right in rights:
+            width = right - left
+            if width < fw * 2.2:
                 continue
-            for t in T:
-                for b in B:
-                    h = b - t
-                    if h < fw * 1.6:
+            for top in tops:
+                for bottom in bottoms:
+                    height = bottom - top
+                    if height < fw * 1.6:
                         continue
-                    sides = (col(l, t, b) + col(r, t, b) + row(t, l, r) + row(b, l, r)) / 4
-                    a = w / h
-                    shape = min(abs(np.log(a / (16 / 9))), abs(np.log(a / (4 / 3))))
-                    rx, ry = (cx - l) / w, (cy - t) / h
-                    # the face anywhere inside but the very edge (a cam often has two people side by side)
-                    where = max(0.0, 0.08 - rx, rx - 0.92) + max(0.0, 0.1 - ry, ry - 0.75)
-                    size = 0.0 if 3 <= w / fw <= 9 else 0.4
-                    s = 2 * sides - 0.6 * shape - 3 * where - size - 0.15 * w * h / (FW * FH * 0.05)   # the tighter box of two that fit
-                    if s > best:
-                        best, box, edges = s, (l, t, w, h), sides
+                    sides = (col(left, top, bottom) + col(right, top, bottom)
+                             + row(top, left, right) + row(bottom, left, right)) / 4
+                    aspect = width / height
+                    shape = min(abs(np.log(aspect / (16 / 9))),
+                                abs(np.log(aspect / (4 / 3))))
+                    rel_x, rel_y = (cx - left) / width, (cy - top) / height
+                    where = (max(0.0, 0.08 - rel_x, rel_x - 0.92)
+                             + max(0.0, 0.1 - rel_y, rel_y - 0.75))
+                    size = 0.0 if 3 <= width / fw <= 9 else 0.4
+                    score = (2 * sides - 0.6 * shape - 3 * where - size
+                             - 0.15 * width * height / (FW * FH * 0.05))
+                    if score > best:
+                        best, box, edges = score, (left, top, width, height), sides
     return best, box, edges
 
 
@@ -798,5 +893,6 @@ def clean(box):
         x, y, w, h = (max(0.0, min(1.0, float(box[k]))) for k in ("x", "y", "w", "h"))
     except (KeyError, TypeError, ValueError):
         return None
-    w, h = max(0.03, min(w, 1 - x)), max(0.03, min(h, 1 - y))
+    w = max(0.03, min(w, 1 - x))
+    h = max(0.03, min(h, 1 - y))
     return {"x": round(x, 4), "y": round(y, 4), "w": round(w, 4), "h": round(h, 4)}

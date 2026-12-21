@@ -1,212 +1,334 @@
 """Clipping campaigns people can earn from, shown on the Campaigns page.
 
-Read from Content Rewards' public "discover" page (no account, nothing paid): the campaign list is part of that
-page's own data. It is asked for at most every 30 minutes for everyone together, and an older list is shown while a
-new one is fetched. If their page changes shape or can't be reached, the page here says so and nothing else breaks.
-Joining a campaign happens on their site; here a campaign can be set on a creator so clips come out ready for it.
+The list is read from Content Rewards' public "discover" page -- no
+account, nothing paid: the campaigns travel inside that page's own data.
+It is fetched at most every half hour for everyone together (through
+discover's shared cache), an older list is shown while a new one is on
+its way, and if their page changes shape or cannot be reached the page
+here says so plainly and nothing else breaks. Joining a campaign happens
+on their site; here, a campaign can be set on a creator so clips come
+out ready for it.
 
-A campaign's own page adds its full description and how much brief there is (how many rules, requirements and
-reference files). The rules and files themselves are only shown to people who joined, so they are not read here;
-the creator's Campaign tab has room to paste them."""
+A campaign's own page adds its full description and how much brief sits
+behind joining (how many rules, requirements and reference files). The
+rules and files themselves are only shown to people who joined, so they
+are not read here; the creator's Campaign tab has room to paste them.
+
+Everything read from their page is untrusted input: ids must look like
+ids, numbers are bounded, text is stripped of control characters and
+capped, platforms must be ones we know, and pictures only ever come
+through this server's own picture address (discover.pic).
+"""
 import json
+import math
 import re
+from urllib.parse import parse_qs, urlparse
 
 from . import creators, discover, profiles
 
 SOURCE = "Content Rewards"
 URL = "https://contentrewards.com/c/discover/clipping"
 PAGE = "https://contentrewards.com/c/campaigns/"
-KEEP_FOR = 1800
-PLATFORMS = {"tiktok": "TikTok", "instagram": "Instagram", "youtube": "YouTube", "x": "X", "facebook": "Facebook", "snapchat": "Snapchat"}
+KEEP_FOR = 1800        # seconds a fetched list (or one campaign) is reused
+PLATFORMS = {"tiktok": "TikTok", "instagram": "Instagram", "youtube": "YouTube",
+             "x": "X", "facebook": "Facebook", "snapchat": "Snapchat"}
+
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
+# The page ships its data as quoted chunks pushed one after another;
+# joined back together, the lists inside are plain JSON.
+_PUSHED = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)')
 
 
-def _payload(html: str) -> str:
-    """The page's data: it arrives as quoted pieces pushed one after another; joined, the lists inside are plain JSON."""
-    out = []
-    for piece in re.findall(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', html):
+def _payload(page_html: str) -> str:
+    """The page's embedded data, reassembled from its pushed chunks.
+    A chunk that does not decode is skipped, never fatal."""
+    pieces = []
+    for chunk in _PUSHED.findall(page_html):
         try:
-            out.append(json.loads('"' + piece + '"'))
+            pieces.append(json.loads('"' + chunk + '"'))
         except ValueError:
             continue
-    return "".join(out)
+    return "".join(pieces)
 
 
-def _money(v) -> float:
+def _money(value) -> float:
+    """A dollar amount from their data: a finite, sane, non-negative
+    number rounded to cents, or 0. Booleans are not amounts."""
+    if isinstance(value, bool):
+        return 0.0
     try:
-        f = float(v)
+        amount = float(value)
     except (TypeError, ValueError):
         return 0.0
-    return round(f, 2) if 0 <= f < 1e9 else 0.0
+    if not math.isfinite(amount) or not 0 <= amount < 1e9:
+        return 0.0
+    return round(amount, 2)
 
 
-def _when(v) -> float:
-    """When it started, in seconds (their page gives milliseconds)."""
+def _when(value) -> float:
+    """When a campaign started, in epoch seconds (their page gives
+    milliseconds), or 0 when it does not say."""
+    if isinstance(value, bool):
+        return 0.0
     try:
-        f = float(v) / 1000
+        seconds = float(value) / 1000
     except (TypeError, ValueError):
         return 0.0
-    return f if 0 < f < 1e11 else 0.0
+    return seconds if math.isfinite(seconds) and 0 < seconds < 1e11 else 0.0
 
 
-def _text(v, limit) -> str:
-    return _CTRL.sub(" ", str(v or "")).replace("$$", "$").strip()[:limit]      # their data doubles every dollar sign
+def _text(value, limit) -> str:
+    """One line of their text: control characters become spaces, the
+    doubled dollar signs their data carries are singled, then capped."""
+    return _CTRL.sub(" ", str(value or "")).replace("$$", "$").strip()[:limit]
 
 
-def _long(v, limit) -> str:
-    """Several lines of their text, kept as lines."""
-    s = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]+", " ", str(v or "").replace("\r\n", "\n").replace("\r", "\n"))
-    s = re.sub(r"\n{3,}", "\n\n", "\n".join(x.strip() for x in s.split("\n")))
-    return (s[1:] if s.startswith("$$") else s).strip()[:limit]
+def _long(value, limit) -> str:
+    """Several lines of their text, kept as lines: blank runs collapse to
+    one empty line, each line is trimmed, the whole thing is capped."""
+    text = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]+", " ",
+                  str(value or "").replace("\r\n", "\n").replace("\r", "\n"))
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(line.strip() for line in text.split("\n")))
+    if text.startswith("$$"):
+        text = text[1:]
+    return text.strip()[:limit]
 
 
-def _row(c: dict):
-    cid = str(c.get("id") or "")
-    title = _text(c.get("title"), 120)
+def _platforms(values) -> list:
+    """Known platforms only, in their order, each once, at most six."""
+    seen, out = set(), []
+    for value in values or []:
+        if value in PLATFORMS and value not in seen:
+            seen.add(value)
+            out.append(PLATFORMS[value])
+    return out[:6]
+
+
+def _row(campaign: dict):
+    """One discover-page campaign as the app shows it, or None when it
+    has no usable id or title. `pool` marks a shared prize pool rather
+    than pay per view; `rate` is dollars per 1,000 views."""
+    cid = str(campaign.get("id") or "")
+    title = _text(campaign.get("title"), 120)
     if not _UUID.fullmatch(cid) or not title:
         return None
-    plats = [p for p in (c.get("platforms") or []) if p in PLATFORMS][:6]
-    return {"id": cid, "title": title, "brand": _text(c.get("brand"), 60), "category": _text(c.get("category"), 40),
-            "about": _text(c.get("description"), 500), "rate": _money(c.get("payoutSortRaw")),
-            "pool": c.get("type") != "cpm",                       # a shared prize pool instead of pay per view
-            "budget": _money(c.get("budgetTotalRaw")), "spent": _money(c.get("budgetSpentRaw")),
-            "left": _money(c.get("availableBudgetRaw")), "creators": int(_money(c.get("creatorCountRaw"))),
-            "platforms": [PLATFORMS[p] for p in plats], "verified": bool(c.get("isVerified")),
-            "apply": bool(c.get("requiresApplication")), "launched": _when(c.get("launchedAtMs")),
-            "thumb": discover.pic(str(c.get("thumbnail") or ""), 640), "logo": discover.pic(str(c.get("avatar") or ""), 160),
-            "url": PAGE + cid}
+    return {
+        "id": cid,
+        "title": title,
+        "brand": _text(campaign.get("brand"), 60),
+        "category": _text(campaign.get("category"), 40),
+        "about": _text(campaign.get("description"), 500),
+        "rate": _money(campaign.get("payoutSortRaw")),
+        "pool": campaign.get("type") != "cpm",
+        "budget": _money(campaign.get("budgetTotalRaw")),
+        "spent": _money(campaign.get("budgetSpentRaw")),
+        "left": _money(campaign.get("availableBudgetRaw")),
+        "creators": int(_money(campaign.get("creatorCountRaw"))),
+        "platforms": _platforms(campaign.get("platforms")),
+        "verified": bool(campaign.get("isVerified")),
+        "apply": bool(campaign.get("requiresApplication")),
+        "launched": _when(campaign.get("launchedAtMs")),
+        "thumb": discover.pic(str(campaign.get("thumbnail") or ""), 640),
+        "logo": discover.pic(str(campaign.get("avatar") or ""), 160),
+        "url": PAGE + cid,
+    }
 
 
-def parse(html: str) -> list:
-    """Every campaign in the page, once each, in the page's own order (most popular first)."""
-    text = _payload(html)
-    dec, seen, out = json.JSONDecoder(), set(), []
-    for m in re.finditer(r'"campaigns":\[', text):
+def _arrays(text: str, key: str):
+    """Every JSON array stored under `key` in the page data, decoded.
+    Their page repeats blocks; callers de-duplicate what they take."""
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r'"' + key + r'":\[', text):
         try:
-            arr, _ = dec.raw_decode(text, m.end() - 1)
+            array, _end = decoder.raw_decode(text, match.end() - 1)
         except ValueError:
             continue
-        for c in arr if isinstance(arr, list) else []:
-            row = _row(c) if isinstance(c, dict) else None
+        if isinstance(array, list):
+            yield array
+
+
+def parse(page_html: str) -> list:
+    """Every campaign in the discover page, once each, in the page's own
+    order (most popular first). A page with none gives an empty list."""
+    seen, rows = set(), []
+    for array in _arrays(_payload(page_html), "campaigns"):
+        for entry in array:
+            row = _row(entry) if isinstance(entry, dict) else None
             if row and row["id"] not in seen:
                 seen.add(row["id"])
-                out.append(row)
-    return out
+                rows.append(row)
+    return rows
 
 
 def _queries(text: str):
-    """The answers the page was sent with, one per question it asked their server."""
-    dec = json.JSONDecoder()
-    for m in re.finditer(r'"queries":\[', text):
-        try:
-            arr, _ = dec.raw_decode(text, m.end() - 1)
-        except ValueError:
+    """(query key, answer) for each question the page asked their server."""
+    for array in _arrays(text, "queries"):
+        for query in array:
+            if isinstance(query, dict) and isinstance(query.get("state"), dict):
+                yield query.get("queryKey"), query["state"].get("data")
+
+
+def _count(value) -> int:
+    """A small whole count (rules, requirements, files), else 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1000 else 0
+
+
+def _payouts(data: dict, conf: dict) -> list:
+    """Pay per platform, in dollars. Their figures arrive in cents; each
+    platform appears once, unknown platforms are dropped."""
+    seen, pays = set(), []
+    for entry in conf.get("payoutModel") or data.get("payouts") or []:
+        if not isinstance(entry, dict):
             continue
-        for q in arr if isinstance(arr, list) else []:
-            if isinstance(q, dict) and isinstance(q.get("state"), dict):
-                yield q.get("queryKey"), q["state"].get("data")
+        platform = entry.get("platform")
+        if platform not in PLATFORMS or platform in seen:
+            continue
+        seen.add(platform)
+        pays.append({
+            "platform": PLATFORMS[platform],
+            "rate": _money(entry.get("rate", entry.get("rateCents"))) / 100,
+            "min": _money(entry.get("minPayout", entry.get("minPayoutCents"))) / 100,
+            "max": _money(entry.get("maxPayout", entry.get("maxPayoutCents"))) / 100,
+        })
+    return pays[:6]
 
 
-def _count(v) -> int:
-    return int(v) if isinstance(v, int) and 0 <= v < 1000 else 0
+def parse_detail(page_html: str, cid: str) -> dict:
+    """One campaign from its own page: the whole description, pay on each
+    platform, and how much brief waits behind joining. {} when the page
+    is not about this campaign.
 
-
-def parse_detail(html: str, cid: str) -> dict:
-    """One campaign from its own page: the whole description, pay on each platform, and how much brief it has."""
-    d = {}
-    for key, data in _queries(_payload(html)):
-        if isinstance(key, list) and len(key) == 3 and key[0] == "campaigns" and key[2] == cid and isinstance(data, dict):
-            d = {**d, **data} if key[1] == "detail" else {**data, **d}
-    title = _text(d.get("name") or d.get("title"), 120)
+    The page answers several questions about the campaign (a card, the
+    detail view, ...); the detail answer wins field by field, whichever
+    order they arrive in.
+    """
+    data = {}
+    for key, answer in _queries(_payload(page_html)):
+        if not (isinstance(key, list) and len(key) == 3
+                and key[0] == "campaigns" and key[2] == cid and isinstance(answer, dict)):
+            continue
+        data = {**data, **answer} if key[1] == "detail" else {**answer, **data}
+    title = _text(data.get("name") or data.get("title"), 120)
     if not title:
         return {}
-    conf = d.get("configuration") if isinstance(d.get("configuration"), dict) else {}
-    pays = []
-    for p in (conf.get("payoutModel") or d.get("payouts") or []):
-        if isinstance(p, dict) and p.get("platform") in PLATFORMS:
-            pays.append({"platform": PLATFORMS[p["platform"]], "rate": _money(p.get("rate", p.get("rateCents"))) / 100,
-                         "min": _money(p.get("minPayout", p.get("minPayoutCents"))) / 100,
-                         "max": _money(p.get("maxPayout", p.get("maxPayoutCents"))) / 100})
-    n = d.get("briefCounts") if isinstance(d.get("briefCounts"), dict) else {}
+    conf = data.get("configuration") if isinstance(data.get("configuration"), dict) else {}
+    counts = data.get("briefCounts") if isinstance(data.get("briefCounts"), dict) else {}
     need = conf.get("requirement") if isinstance(conf.get("requirement"), dict) else {}
-    return {"id": cid, "title": title, "brief": _long(d.get("description"), 4000), "payouts": pays[:6],
-            "rules": _count(n.get("contentRules")), "requirements": _count(n.get("creatorRequirements")), "files": _count(n.get("references")),
-            "approval": bool(need.get("preApproval")) or bool(d.get("requiresApplication")), "url": PAGE + cid, "source": SOURCE}
+    return {
+        "id": cid,
+        "title": title,
+        "brief": _long(data.get("description"), 4000),
+        "payouts": _payouts(data, conf),
+        "rules": _count(counts.get("contentRules")),
+        "requirements": _count(counts.get("creatorRequirements")),
+        "files": _count(counts.get("references")),
+        "approval": bool(need.get("preApproval")) or bool(data.get("requiresApplication")),
+        "url": PAGE + cid,
+        "source": SOURCE,
+    }
+
+
+def _get_page(address: str) -> str:
+    import httpx
+    reply = httpx.get(address, headers={**profiles.UA, "Accept": "text/html"},
+                      timeout=25, follow_redirects=True)
+    reply.raise_for_status()
+    return reply.text
 
 
 def _fetch_detail(cid: str) -> dict:
     import httpx
-    r = httpx.get(PAGE + cid, headers={**profiles.UA, "Accept": "text/html"}, timeout=25, follow_redirects=True)
-    if r.status_code == 404:
+    reply = httpx.get(PAGE + cid, headers={**profiles.UA, "Accept": "text/html"},
+                      timeout=25, follow_redirects=True)
+    if reply.status_code == 404:
         return {}
-    r.raise_for_status()
-    return parse_detail(r.text, cid)
+    reply.raise_for_status()
+    return parse_detail(reply.text, cid)
 
 
 def detail(cid: str) -> dict:
-    """LookupError when there is no such campaign (or the id isn't one)."""
+    """One campaign's detail, shared-cached like the list.
+    LookupError when there is no such campaign (or the id is not one)."""
     if not _UUID.fullmatch(cid or ""):
         raise LookupError(cid)
-    d = discover._shared("campaign:" + cid, KEEP_FOR, lambda: _fetch_detail(cid), stale_ok=True)
-    if not d:
+    found = discover._shared("campaign:" + cid, KEEP_FOR, lambda: _fetch_detail(cid), stale_ok=True)
+    if not found:
         raise LookupError(cid)
-    return d
+    return found
 
 
 def read_brief(text: str) -> dict:
-    """The hashtags and @names a brief asks for, in the order it gives them. Names inside links are not asks."""
+    """The hashtags and @names a brief asks for, in the order it gives
+    them. Names inside links or email addresses are not asks."""
     text = str(text or "")
-    tags = creators.brief_tags(text)
-    names = []
-    for h in re.findall(r"(?<![\w/.@])@([A-Za-z0-9_][A-Za-z0-9_.]{1,29})", text):
-        h = h.rstrip(".")
-        if len(h) > 1 and h.lower() not in [x.lower() for x in names]:
-            names.append(h)
-    return {"tags": tags[:12], "names": names[:5]}
+    names, seen = [], set()
+    for handle in re.findall(r"(?<![\w/.@])@([A-Za-z0-9_][A-Za-z0-9_.]{1,29})", text):
+        handle = handle.rstrip(".")
+        if len(handle) > 1 and handle.lower() not in seen:
+            seen.add(handle.lower())
+            names.append(handle)
+    return {"tags": creators.brief_tags(text)[:12], "names": names[:5]}
 
 
 def for_creator(cid: str) -> dict:
-    """This listed campaign as it is put on a creator (creators.add_campaign): name, link, pay, brief and cover."""
+    """This listed campaign as it is put on a creator
+    (creators.add_campaign): name, link, pay, brief and cover.
+
+    The list and the campaign's own page back each other up: whichever
+    answers supplies what it can, and only both failing (or neither
+    knowing the campaign) is an error.
+    """
     if not _UUID.fullmatch(cid or ""):
         raise LookupError(cid)
     try:
         row = next((r for r in listing() if r["id"] == cid), None)
-    except Exception:  # noqa: BLE001 - the list is down: the campaign's own page may still answer
+    except Exception:  # noqa: BLE001 - the list is down: its own page may still answer
         row = None
     try:
-        d = detail(cid)
+        found = detail(cid)
     except LookupError:
-        d = {}
+        found = {}
     except Exception:  # noqa: BLE001
         if not row:
             raise
-        d = {}
-    if not row and not d:
+        found = {}
+    if not row and not found:
         raise LookupError(cid)
-    rate = row["rate"] if row and not row["pool"] else max([p["rate"] for p in d.get("payouts", [])] or [0])
-    return {"id": cid, "name": (d or row)["title"], "url": PAGE + cid, "rate": rate,
-            "brief": d.get("brief") or (row or {}).get("about", ""), "thumb": (row or {}).get("thumb", "")}
+    if row and not row["pool"]:
+        rate = row["rate"]
+    else:
+        rate = max([p["rate"] for p in found.get("payouts", [])] or [0])
+    return {
+        "id": cid,
+        "name": (found or row)["title"],
+        "url": PAGE + cid,
+        "rate": rate,
+        "brief": found.get("brief") or (row or {}).get("about", ""),
+        "thumb": (row or {}).get("thumb", ""),
+    }
 
 
 def brand_logo(cid: str):
-    """(bytes, type) of the picture the campaign's brand shows on their page, or None."""
-    from urllib.parse import parse_qs, urlparse
+    """(bytes, type) of the picture the campaign's brand shows on their
+    page, or None. The address is recovered from our own picture proxy
+    link, so only pictures that passed discover.pic can be fetched."""
     row = next((r for r in listing() if r["id"] == cid), None)
     src = (parse_qs(urlparse((row or {}).get("logo", "")).query).get("u") or [""])[0]
     return discover.image(src, 640) if src else None
 
 
 def _fetch() -> list:
-    import httpx
-    r = httpx.get(URL, headers={**profiles.UA, "Accept": "text/html"}, timeout=25, follow_redirects=True)
-    r.raise_for_status()
-    rows = parse(r.text)
+    rows = parse(_get_page(URL))
     if not rows:
         raise ValueError("no campaigns found in the page")
-    discover._warm([x["thumb"] for x in rows[:24]] + [x["logo"] for x in rows[:24]])
+    # Warm the picture cache for the first screenful, so the page does
+    # not open with a wall of placeholders.
+    discover._warm([row["thumb"] for row in rows[:24]] + [row["logo"] for row in rows[:24]])
     return rows
 
 
 def listing() -> list:
-    return discover._shared("campaigns", KEEP_FOR, _fetch, stale_ok=True)
+    """The campaign list, fetched at most every KEEP_FOR seconds for
+    everyone together; a stale list is served while a fresh one loads."""
+    return discover._shared("campaigns", KEEP_FOR, lambda: _fetch(), stale_ok=True)

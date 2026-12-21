@@ -1,69 +1,165 @@
 """ClipVault campaigns, read from clipvaultclippings.com.
 
-Studio shows the live ClipVault campaigns at the top of its Campaigns page so a
-clipper can pick one, make the clip here, and submit it on ClipVault. The list
-comes from ClipVault's public campaigns endpoint (no login needed there); set
-CLIPVAULT_API_URL to point at another deployment. Kept for five minutes, and a
-failed fetch returns an empty list with an error flag instead of breaking the
-page.
-"""
+Studio shows the live ClipVault campaigns at the top of its Campaigns page
+so a clipper can pick one, make the clip here, and submit it on ClipVault.
+The list comes from ClipVault's public campaigns endpoint (no login needed
+there); set CLIPVAULT_API_URL to point at another deployment.
 
+The page must never break because that list could not be fetched, so this
+module follows three rules: keep the last good list for five minutes,
+serve that stale list rather than an error when a refresh fails, and when
+there is nothing good to serve, return an empty list with a plain-words
+error flag instead of raising.
+"""
+import copy
 import json
+import math
 import os
+import threading
 import time
 import urllib.request
 
+__all__ = ["DEFAULT_URL", "SITE", "api_url", "campaigns"]
+
 DEFAULT_URL = "https://www.clipvaultclippings.com/api/public/campaigns"
 SITE = "https://www.clipvaultclippings.com"
+
+_TTL = 300            # seconds a good list is reused before refreshing
+_RETRY_AFTER = 30     # seconds before retrying after a failed fetch
+_TIMEOUT = 10         # seconds to wait for ClipVault to answer
+_MAX_BYTES = 2_000_000   # a campaign list is small; anything huge is wrong
+
 _CACHE = {"at": 0.0, "data": None}
-_TTL = 300  # seconds
+# One fetch at a time: a burst of page loads shares a single request to
+# ClipVault instead of each making its own.
+_lock = threading.Lock()
 
 
 def api_url() -> str:
+    """Where the campaign list is fetched from (CLIPVAULT_API_URL overrides)."""
     return os.environ.get("CLIPVAULT_API_URL", "").strip() or DEFAULT_URL
 
 
+def _text(*values) -> str:
+    """The first value that is actually some text, as a string."""
+    for value in values:
+        if value is not None and str(value).strip():
+            return str(value)
+    return ""
+
+
+def _number(value, default=None):
+    """A float from whatever the API sent, or `default` when it is not one.
+
+    Accepts numbers and numeric text ("12", "1,000", "$5.50"); rejects
+    blanks, words, booleans and non-finite values, so one malformed field
+    can never take the whole list down with it.
+    """
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        number = float(str(value).strip().strip("$").replace(",", ""))
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _platforms(value) -> list:
+    if isinstance(value, (list, tuple)):
+        return [str(p) for p in value if str(p).strip()]
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def _is_active(c: dict) -> bool:
+    value = c.get("is_active", c.get("isActive", True))
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "0", "false", "no", "off")
+    return bool(value)
+
+
 def _normalise(c: dict) -> dict:
-    cid = str(c.get("id") or "")
+    """One campaign, in the exact shape the Campaigns page expects.
+
+    Field names have drifted over time (camelCase beside snake_case), so
+    both spellings are read; every value is coerced to the type the page
+    relies on, with a safe stand-in when the API sends something odd.
+    """
+    cid = _text(c.get("id"))
+    budget_left = _number(c.get("budget_left"))
+    if budget_left is None:
+        budget_left = _number(c.get("budget_remaining"))
     return {
         "id": cid,
-        "name": c.get("name") or c.get("campaign_name") or cid,
-        "creator": c.get("creator") or c.get("creator_name") or "",
-        "platforms": c.get("platforms") or [],
-        "rpm": float(c.get("rpm") or 0),
-        "budget": float(c.get("budget") or 0),
-        "budget_left": (float(c["budget_left"]) if c.get("budget_left") is not None
-                        else float(c["budget_remaining"]) if c.get("budget_remaining") is not None
-                        else None),
-        "min_views": int(c.get("min_views") or c.get("minViews") or 0),
-        "is_active": bool(c.get("is_active", c.get("isActive", True))),
-        "logo_url": c.get("logo_url") or c.get("logoUrl"),
-        "thumbnail_url": c.get("thumbnail_url") or c.get("thumbnailUrl"),
-        "url": c.get("url") or f"{SITE}/dashboard/campaigns/{cid}",
+        "name": _text(c.get("name"), c.get("campaign_name")) or cid,
+        "creator": _text(c.get("creator"), c.get("creator_name")),
+        "platforms": _platforms(c.get("platforms")),
+        "rpm": _number(c.get("rpm"), 0.0),
+        "budget": _number(c.get("budget"), 0.0),
+        "budget_left": budget_left,
+        "min_views": int(_number(c.get("min_views") or c.get("minViews"), 0)),
+        "is_active": _is_active(c),
+        "logo_url": _text(c.get("logo_url"), c.get("logoUrl")) or None,
+        "thumbnail_url": _text(
+            c.get("thumbnail_url"), c.get("thumbnailUrl")) or None,
+        "url": _text(c.get("url")) or f"{SITE}/dashboard/campaigns/{cid}",
     }
 
 
+def _fetch() -> dict:
+    request = urllib.request.Request(api_url(), headers={
+        "Accept": "application/json",
+        "User-Agent": "ClipVault-Studio",
+    })
+    with urllib.request.urlopen(request, timeout=_TIMEOUT) as response:
+        raw = response.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
+        raise ValueError("campaign list is unexpectedly large")
+    payload = json.loads(raw.decode("utf-8"))
+    rows = payload.get("campaigns") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list):
+        raise ValueError("unexpected response shape")
+    return {
+        "campaigns": [_normalise(row) for row in rows if isinstance(row, dict)],
+        "source": "ClipVault",
+        "error": None,
+    }
+
+
+def _fresh(now: float) -> bool:
+    return _CACHE["data"] is not None and now - _CACHE["at"] < _TTL
+
+
 def campaigns(force: bool = False) -> dict:
-    """{"campaigns": [...], "source": "ClipVault", "error": str | None} — never raises."""
-    now = time.time()
-    if not force and _CACHE["data"] is not None and now - _CACHE["at"] < _TTL:
-        return _CACHE["data"]
-    try:
-        req = urllib.request.Request(api_url(), headers={
-            "Accept": "application/json",
-            "User-Agent": "ClipVault-Studio",
-        })
-        with urllib.request.urlopen(req, timeout=10) as r:
-            payload = json.loads(r.read().decode("utf-8"))
-        rows = payload.get("campaigns") if isinstance(payload, dict) else payload
-        if not isinstance(rows, list):
-            raise ValueError("unexpected response shape")
-        data = {"campaigns": [_normalise(c) for c in rows if isinstance(c, dict)],
-                "source": "ClipVault", "error": None}
-    except Exception as e:  # noqa: BLE001 - the page shows an empty state, not a crash
-        if _CACHE["data"] is not None:
-            return _CACHE["data"]
-        data = {"campaigns": [], "source": "ClipVault",
-                "error": f"Couldn't reach ClipVault just now ({type(e).__name__})."}
-    _CACHE.update(at=now, data=data)
-    return data
+    """{"campaigns": [...], "source": "ClipVault", "error": str | None}.
+
+    Never raises. `force` skips the five-minute cache. A failed refresh
+    serves the last good list when there is one, and either way the next
+    attempt waits a little, so a ClipVault outage is not met with a fresh
+    ten-second wait on every page load.
+    """
+    if not force and _fresh(time.time()):
+        return copy.deepcopy(_CACHE["data"])
+    with _lock:
+        # Another thread may have refreshed while this one waited.
+        if not force and _fresh(time.time()):
+            return copy.deepcopy(_CACHE["data"])
+        try:
+            data = _fetch()
+        except Exception as e:  # noqa: BLE001 - an empty state, not a crash
+            # Back-date the cache stamp so the next try is _RETRY_AFTER
+            # seconds away, whether we are serving stale data or an error.
+            _CACHE["at"] = time.time() - _TTL + _RETRY_AFTER
+            if _CACHE["data"] is not None and not _CACHE["data"]["error"]:
+                return copy.deepcopy(_CACHE["data"])
+            data = {
+                "campaigns": [],
+                "source": "ClipVault",
+                "error": ("Couldn't reach ClipVault just now "
+                          f"({type(e).__name__}). Try again in a moment."),
+            }
+            _CACHE["data"] = data
+            return copy.deepcopy(data)
+        _CACHE.update(at=time.time(), data=data)
+        return copy.deepcopy(data)
