@@ -317,6 +317,7 @@ def save(job):
     skipped, because the next one carries the same news.
     """
     ctx.bump(job.get("user"))
+    job["updated_at"] = time.time()      # heartbeat: a job whose record stops moving is stuck, and says so by its age
     with _lock:
         folder = Path(job["dir"])
         text = None
@@ -1269,6 +1270,50 @@ def studio_export(jid, cid, settings):
 
 
 # ------------------------------------------------------------- making one clip
+def _emoji_budget(job, clip):
+    """Emoji on about one clip in three of a video or recording; the clips
+    with the best scores keep theirs. The person's own big text is never
+    touched, and a clip already made once keeps what it has."""
+    if clip.get("version") or (job.get("options") or {}).get("hook_text"):
+        return
+    if not render.split_hook(clip.get("hook") or "")[1]:
+        return
+    others = [c for c in job["clips"] if c is not clip and c.get("status") != "dropped"]
+    allowed = max(1, -(-(len(others) + 1) // 3))
+    ahead = [c for c in others if render.split_hook(c.get("hook") or "")[1]
+             and c.get("score", 0) >= clip.get("score", 0)]
+    if len(ahead) >= allowed:
+        clip["hook"] = render.split_hook(clip["hook"])[0]
+
+
+def _listen_first(job, clip, src, off, words) -> bool:
+    """The first making only: the AI hears the clip for its exact cut and
+    captions. A clip someone has re-trimmed keeps their cut, so it is
+    never re-heard. Returns True when the clip is left out because nobody
+    talks in it (a break screen or music); a clip someone asked for is
+    still made. Any other failure is noted and the clip is made with the
+    local transcript."""
+    if clip.get("heard") or clip.get("version") or clip.get("listen_error") or not can_listen():
+        return False
+    try:
+        usage.set_context(job.get("creator"), job.get("title") or "")
+        _listen(job, clip, src, off, words)
+    except brain.NoSpeech as e:
+        if clip.get("asked"):
+            clip["listen_error"] = safe.friendly(e, 200)
+            return False
+        clip.update(status="dropped", error=None)
+        if clip.get("src"):
+            Path(clip["src"]).unlink(missing_ok=True)
+        if job.get("creator"):
+            creators.log(job["creator"], "A clip was left out: nobody talks in it")
+        save(job)
+        return True
+    except Exception as e:  # noqa: BLE001 - the clip is still made, with the local transcript
+        clip["listen_error"] = safe.friendly(e, 200)
+    return False
+
+
 def _render_one(job, clip, words):
     d = Path(job["dir"])
     clip["status"] = "rendering"
@@ -1295,29 +1340,9 @@ def _render_one(job, clip, words):
             clip["end"] = new_end
         if clip["end"] <= clip["start"]:
             raise RuntimeError(f"Invalid clip timestamps: start ({clip['start']:.2f}s) must be before end ({clip['end']:.2f}s).")
-        if not clip.get("heard") and not clip.get("version") and not clip.get("listen_error") and can_listen():
-            try:                         # the first time only: a clip someone has re-trimmed keeps their cut
-                usage.set_context(job.get("creator"), job.get("title") or "")
-                _listen(job, clip, src, off, words)
-            except brain.NoSpeech as e:
-                if not clip.get("asked"):        # a break screen or music: left out (a clip someone asked for is still made)
-                    clip.update(status="dropped", error=None)
-                    if clip.get("src"):
-                        Path(clip["src"]).unlink(missing_ok=True)
-                    if job.get("creator"):
-                        creators.log(job["creator"], "A clip was left out: nobody talks in it")
-                    save(job)
-                    return
-                clip["listen_error"] = safe.friendly(e, 200)
-            except Exception as e:  # noqa: BLE001 - the clip is still made, with the local transcript
-                clip["listen_error"] = safe.friendly(e, 200)
-        if not clip.get("version") and not (job.get("options") or {}).get("hook_text") and render.split_hook(clip.get("hook") or "")[1]:
-            # emoji on about one clip in three of a video or recording; the clips with the best scores keep theirs
-            others = [c for c in job["clips"] if c is not clip and c.get("status") != "dropped"]
-            allowed = max(1, -(-(len(others) + 1) // 3))
-            ahead = [c for c in others if render.split_hook(c.get("hook") or "")[1] and c.get("score", 0) >= clip.get("score", 0)]
-            if len(ahead) >= allowed:
-                clip["hook"] = render.split_hook(clip["hook"])[0]
+        if _listen_first(job, clip, src, off, words):
+            return
+        _emoji_budget(job, clip)
         heard = clip.get("heard")
         caps = shows(job, clip)[0] and clip.get("captions", True)     # the style shows captions, and they are not turned off
         local_start, local_end = max(0.0, clip["start"] - off), clip["end"] - off
@@ -1916,13 +1941,10 @@ def _facecam(job) -> list | None:
     return job["facecam"]
 
 
-def _run_job(job):
-    from concurrent.futures import ThreadPoolExecutor
-    d = Path(job["dir"])
-    o = job["options"]
-    src = job["source"]
-    # Which game this is: what the creator set, or what the title says. It decides the extra rules the AI
-    # reads and the tags every post carries.
+# ------------------------------------------------------------ making helpers
+def _game_for(job, src) -> str:
+    """Which game this is: what the creator set, or what the title says. It
+    decides the extra rules the AI reads and the tags every post carries."""
     game = job.get("game") or ""
     if not game and job.get("creator"):
         try:
@@ -1933,6 +1955,65 @@ def _run_job(job):
         game = games.detect(job["title"], src.get("name"))[0] or ""
     if game and job.get("game") != game:
         job["game"] = game
+    return game
+
+
+def _saved_words(folder: Path) -> list:
+    """The transcript kept on disk, or [] when it is missing or unreadable."""
+    try:
+        return json.loads((folder / "words.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _shifted(words, lo_s, hi_s, delta) -> list:
+    """The words inside [lo_s, hi_s), copied with their times moved by delta."""
+    return [dict(w, s=round(w["s"] + delta, 2), e=round(w["e"] + delta, 2))
+            for w in words if lo_s <= w["s"] < hi_s]
+
+
+def _stamp_clip(job, o, clip, *, full, words=()):
+    """Give a newly found clip its identity and the job's choices.
+
+    ``full`` clips (the AI's picks) also get the person's own heading and
+    description or fitting hashtags, and the webcam box on the gameplay
+    layout. Fallback picks (``full=False``) keep exactly what they had:
+    only the heading override, as before. Returns the webcam box found
+    (False = not looked for yet, None = none there)."""
+    clip.update(id=f"clip{len(job['clips']) + 1:02d}", style=o["style"], layout=o["layout"],
+                captions=o.get("captions", True), status="queued", version=0)
+    if o.get("look"):
+        clip.update(look=o["look"], template=o.get("template", "") if o.get("template") != templates.AUTO_ID else "")
+    if o.get("hook_text"):        # the person's own big text, on every clip, in place of the AI's
+        clip["hook"] = o["hook_text"]
+    if not full:
+        return False
+    if o.get("description_text"):  # ...and their own description, exactly as written
+        clip["description"], clip["fixed_description"] = o["description_text"], True
+    else:                          # no description of their own: 3 to 5 fitting hashtags go at the end of the AI's
+        hashtags.apply(clip, list(words), job["title"], job["uploader"], job.get("game") or "")
+    return None
+
+
+def _outcome(job, words) -> dict:
+    """How the making ended, in counts a person (and the page) can read:
+    clips ready, clips that failed, clips left out, words heard. Paid
+    clippers lose people when a job ends in a bare 'failed' or 'no clips'
+    with no reason; the counts plus the log notes say what happened."""
+    clips = job["clips"]
+    return {"ready": sum(1 for c in clips if c.get("status") == "done"),
+            "failed": sum(1 for c in clips if c.get("status") == "error"),
+            "left_out": sum(1 for c in clips if c.get("status") == "dropped"),
+            "words": len(words)}
+
+
+
+def _run_job(job):
+    from concurrent.futures import ThreadPoolExecutor
+    d = Path(job["dir"])
+    o = job["options"]
+    src = job["source"]
+    game = _game_for(job, src)
     t0 = time.time()
     job.setdefault("started_at", t0)
     notes = []
@@ -2082,16 +2163,9 @@ def _run_job(job):
         if fetch_model.state[speech]["doing"]:
             _set(job, stage=f"Waiting for the {fetch_model.label(speech)} speech model to finish downloading")
         fetch_model.ensure(speech, start=False)      # waits for a download already running, else says what to do
-    if forcing:
-        try:
-            words = json.loads((d / "words.json").read_text(encoding="utf-8"))
-        except ValueError:
-            words = []
+    if forcing or resuming:
+        words = _saved_words(d)
     if resuming:
-        try:
-            words = json.loads((d / "words.json").read_text(encoding="utf-8"))
-        except ValueError:
-            words = []
         done_blocks = min(int(job.get("done_blocks", 0)), len(blocks)) if words else 0
         tokens, model = int((job.get("ai") or {}).get("tokens", 0)), (job.get("ai") or {}).get("model")
         if done_blocks < len(blocks):     # words past the last finished part are transcribed again
@@ -2143,10 +2217,10 @@ def _run_job(job):
         where = f" (minute {round((a - lo) / 16000 / 60)} of {round(span / 60)})" if len(blocks) > 1 else ""
         if forcing:
             _set(job, stage="Looking closely for the best moments" + where)
-            bw = [dict(w, s=round(w["s"] - shift, 2), e=round(w["e"] - shift, 2)) for w in words if a / 16000 <= w["s"] < b / 16000]
+            bw = _shifted(words, a / 16000, b / 16000, -shift)
         elif yt:
             _set(job, stage="Reading the transcript" + where)
-            bw = [dict(w, s=round(w["s"] - shift, 2), e=round(w["e"] - shift, 2)) for w in yt[0] if a / 16000 <= w["s"] < b / 16000]
+            bw = _shifted(yt[0], a / 16000, b / 16000, -shift)
         else:
             _set(job, stage="Writing the transcript" + where)
             now_on[0] = bi
@@ -2155,7 +2229,7 @@ def _run_job(job):
             bw = heard.pop(bi).result()
         _set(job, progress=max(job["progress"], 0.14 + 0.78 * (b - lo) / max(1, hi - lo)))
         if not forcing:
-            words += [dict(w, s=round(w["s"] + shift, 2), e=round(w["e"] + shift, 2)) for w in bw]
+            words += _shifted(bw, -1e18, 1e18, shift)
             (d / "words.json").write_text(json.dumps(words), encoding="utf-8")
         _set(job, stage=("Looking closely for the best moments" if forcing else "Finding the best moments") + where, word_count=len(words))
         left = int(o["max_clips"]) - len(job["clips"])
@@ -2192,17 +2266,8 @@ def _run_job(job):
                     keep.append(c)
             found = keep
         for c in found:
-            c.update(id=f"clip{len(job['clips']) + 1:02d}", start=round(c["start"] + shift, 2),
-                     end=round(c["end"] + shift, 2), style=o["style"], layout=o["layout"],
-                     captions=o.get("captions", True), status="queued", version=0)
-            if o.get("look"):
-                c.update(look=o["look"], template=o.get("template", "") if o.get("template") != templates.AUTO_ID else "")
-            if o.get("hook_text"):        # the person's own big text, on every clip, in place of the AI's
-                c["hook"] = o["hook_text"]
-            if o.get("description_text"):  # ...and their own description, exactly as written
-                c["description"], c["fixed_description"] = o["description_text"], True
-            else:                          # no description of their own: 3 to 5 fitting hashtags go at the end of the AI's
-                hashtags.apply(c, words, job["title"], job["uploader"], game)
+            c.update(start=round(c["start"] + shift, 2), end=round(c["end"] + shift, 2))
+            _stamp_clip(job, o, c, full=True, words=words)
             # Only the gameplay layout uses a webcam, so it is only looked for then, and only once: a
             # stream with no webcam is not looked for again on every clip of it.
             if o["layout"] == "gameplay" and face is False:
@@ -2211,6 +2276,7 @@ def _run_job(job):
                 c["facecam"] = face
             job["clips"].append(c)
             futures.append((renders.submit(ctx.bind(make), c, list(words)), c))
+
         job["ai"] = {"model": model, "tokens": tokens, "note": "", "log": notes[-5:]}
         job["done_blocks"] = bi + 1       # a restart from here on carries on with the next part
         save(job)
@@ -2223,12 +2289,7 @@ def _run_job(job):
                 continue
             taken.append(c)
         for c in sorted(taken, key=lambda c: c["start"]):
-            c.update(id=f"clip{len(job['clips']) + 1:02d}", style=o["style"], layout=o["layout"],
-                     captions=o.get("captions", True), status="queued", version=0)
-            if o.get("look"):
-                c.update(look=o["look"], template=o.get("template", "") if o.get("template") != templates.AUTO_ID else "")
-            if o.get("hook_text"):
-                c["hook"] = o["hook_text"]
+            _stamp_clip(job, o, c, full=False)
             job["clips"].append(c)
             futures.append((renders.submit(ctx.bind(make), c, list(words)), c))
         save(job)
@@ -2249,6 +2310,15 @@ def _run_job(job):
     clips = [c for c in job["clips"] if c.get("status") != "dropped"]
     if not clips:
         job["empty_since"] = time.time()     # its source is kept a few days, for "Clip anyway"
+    outcome = _outcome(job, words)
+    job["outcome"] = outcome
+    if outcome["failed"] and outcome["ready"]:
+        notes.append(f"{outcome['failed']} clip{'s' if outcome['failed'] != 1 else ''} couldn't be made; "
+                     "the rest are ready. Open a failed clip to try it again.")
+    if not clips and outcome["words"] < 30:
+        notes.append(f"Only {outcome['words']} spoken words were heard in the part clipped, and clips are "
+                     "picked from speech. A talk-heavy stretch, or the right spoken language in Options, "
+                     "usually fixes this.")
     job["ai"] = {"model": model, "tokens": tokens, "log": notes[-5:], "note": ""}
     stage = "Done" if clips else "Done, but nothing clip-worthy was found"
     if forcing and not clips:
