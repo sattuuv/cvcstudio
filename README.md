@@ -31,8 +31,8 @@ You need Python 3.10 or newer and `ffmpeg`. On Windows: `winget install Gyan.FFm
 `brew install ffmpeg`. On Linux: `sudo apt install ffmpeg`.
 
 ```bash
-git clone https://github.com/sattuuv/clipvault-studio.git
-cd clipvault-studio
+git clone https://github.com/sattuuv/cvcstudio.git
+cd cvcstudio
 pip install -r requirements.txt
 python -m studio.server
 ```
