@@ -8064,6 +8064,31 @@ const stuImgUrl = x => x.file === "campaign" ? `/api/jobs/${encodeURIComponent(S
 const stuSaved = c => { const d = stuDraft(c); if (!c?.studio?.music) d.music = null; return d; };
 const stuCmp = d => JSON.stringify({...d, splits: undefined});
 const stuDirty = c => stuCmp(S.stu.d) !== stuCmp(stuSaved(c));
+/* An unsaved Studio draft is kept on this device, per clip and version, so a
+   closed tab, a crash, or a refresh does not throw the editing away (the
+   loudest editor complaint in rival tools is lost work and exports that do
+   not match the preview). It is only a draft: nothing is on the clip until
+   Save, and a successful Save clears it. */
+const stuDraftKey = () => `stu_draft:${S.stu.jid}/${S.stu.cid}`;
+function stuDraftKeep() {
+  const [, c] = stuCur(); if (!c || !S.stu.d) return;
+  try {
+    if (stuDirty(c)) localStorage.setItem(stuDraftKey(), JSON.stringify({v: c.version, t: Date.now(), d: S.stu.d}));
+    else localStorage.removeItem(stuDraftKey());
+  } catch {}
+}
+function stuDraftRestore(c) {
+  if (!c) return false;
+  try {
+    const kept = JSON.parse(localStorage.getItem(stuDraftKey()) || "null");
+    if (!kept || kept.v !== c.version || !kept.d) return false;
+    if (stuCmp(kept.d) === stuCmp(stuSaved(c))) { localStorage.removeItem(stuDraftKey()); return false; }
+    S.stu.d = kept.d; stuReset();
+    toast("Your unsaved draft is back. Save to put it on the clip.", "ok");
+    return true;
+  } catch { return false; }
+}
+function stuDraftClear() { try { localStorage.removeItem(stuDraftKey()); } catch {} }
 // the look the clip is drawn with (for its captions and heading, drawn here over its picture)
 // the look as it's being edited here: the clip's, with its captions and heading as changed in the Studio
 function stuLookD(c) {
@@ -8075,7 +8100,7 @@ function stuLook(c) {
   if (!S.tpl?.own) return null;
   return tplOf(c?.template)?.look || tplOf(S.tpl.default)?.look || tplOf("b-simple")?.look || null;
 }
-function stuPick(jid, cid) { S.stu.t = 0; S.stu.sheet = null; S.stu.jid = jid; S.stu.cid = cid; S.stu.lay = null; S.stu.d = stuDraft(stuCur()[1]); S.stu.sel = "video"; stuReset(); remember("studio", jid + "/" + cid, "replace"); drawStudio(true); }
+function stuPick(jid, cid) { S.stu.t = 0; S.stu.sheet = null; S.stu.jid = jid; S.stu.cid = cid; S.stu.lay = null; S.stu.d = stuDraft(stuCur()[1]); S.stu.sel = "video"; stuReset(); stuDraftRestore(stuCur()[1]); remember("studio", jid + "/" + cid, "replace"); drawStudio(true); }
 const mmss = v => `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, "0")}`;
 const stuTc = v => `${mmss(v)}.${Math.floor((v % 1) * 10)}`;
 const stuLen = c => Math.max(0.1, c.end - c.start);
@@ -8116,11 +8141,12 @@ function stuGallery(box) {
   const g = S.stu.gf || (S.stu.gf = {cr: "", camp: ""}), list = stuClips();
   if (box.dataset.gal !== "1") {
     box.dataset.gal = "1"; box.dataset.pv = ""; box.dataset.sig = "";
-    box.innerHTML = `<div class="stu"><header class="stu-top">${stuHome()}<div class="stu-tt"><b>Studio</b></div></header>
-      <div class="sg"><div class="sg-bar"><label class="sg-q">${ic("search")}<input placeholder="Find a clip" value="${esc(S.stu.q || "")}" data-stugq aria-label="Find a clip"></label>
+    box.innerHTML = `<div class="stu"><header class="stu-top">${stuHome()}<div class="stu-tt"><b>Studio</b></div><span class="stu-chip" id="sgcount"></span><span class="grow"></span>
+        <button type="button" class="btn sm ghost" data-act="stugedited" id="sgedited" aria-pressed="${!!g.edited}">${ic("check")}Edited only</button></header>
+      <div class="sg"><div class="sg-pick" id="sgpick" hidden></div>
+        <div class="sg-bar"><label class="sg-q">${ic("search")}<input placeholder="Find a clip" value="${esc(S.stu.q || "")}" data-stugq aria-label="Find a clip"></label><span class="grow"></span>
         <select data-stugf="cr" aria-label="Creator"></select><select data-stugf="camp" aria-label="Campaign"></select></div>
-        <div class="sg-grid" id="sggrid"></div></div>
-      <div class="sg-pick" id="sgpick" hidden></div></div>`;
+        <div class="sg-grid" id="sggrid"></div></div></div>`;
   }
   const crs = [...new Set(list.map(([j]) => j.creator).filter(Boolean))].map(id => [id, S.creators.find(x => x.id === id)?.name || "Creator"]);
   const camps = [...new Set(list.map(([j]) => j.campaign).filter(Boolean))].map(k => { const e = (S.mc?.list || []).find(x => x.key === k); return [k, e?.name || e?.title || "Campaign"]; });
@@ -8134,7 +8160,7 @@ function stuGallery(box) {
 function stuGalPaint(list = stuClips()) {
   const el = $("#sggrid"); if (!el) return;
   const g = S.stu.gf || {}, q = (S.stu.q || "").trim().toLowerCase(), sel = S.stu.gsel || [];
-  const rows = list.filter(([j, c]) => (!g.cr || j.creator === g.cr) && (!g.camp || j.campaign === g.camp) &&
+  const rows = list.filter(([j, c]) => (!g.cr || j.creator === g.cr) && (!g.camp || j.campaign === g.camp) && (!g.edited || stuHasWork(c)) &&
     (!q || (c.title + " " + c.hook + " " + j.title + " " + (j.uploader || "")).toLowerCase().includes(q)));
   const html = !list.length ? `<div class="stu-nothing">${ic("film")}<b>No clips yet</b><span>Make clips from a video or a stream, then edit them here.</span></div>`
     : !rows.length ? `<p class="stu-none">No clips match.</p>`
@@ -8142,6 +8168,7 @@ function stuGalPaint(list = stuClips()) {
         <span class="sg-th"><img src="/media/${j.id}/${esc(c.cover)}?v=${c.version}" alt="" loading="lazy" onerror="this.remove()"><em>${fmt(c.end - c.start)}</em></span>
         <b>${esc(c.title || c.hook || "Untitled clip")}</b><small>${stuHasWork(c) ? "Edited · " : ""}${esc(j.uploader || j.title || "")}</small></button>`).join("");
   if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html; }
+  const cnt = $("#sgcount"); if (cnt) cnt.textContent = `${rows.length} of ${list.length} clips`;
   const pk = $("#sgpick"), it = sel[0] && list.find(([j, c]) => j.id === sel[0] && c.id === sel[1]);
   if (!pk) return;
   pk.hidden = !it;
@@ -8154,7 +8181,7 @@ function drawStudioReal(full) {
   const box = $("#stu"); if (!box) return;
   const list = stuClips();
   const [j, c] = stuCur();
-  if (c && !S.stu.d) S.stu.d = stuDraft(c);
+  if (c && !S.stu.d) { S.stu.d = stuDraft(c); stuDraftRestore(c); }
   const back = esc(S.stuFrom && S.stuFrom !== "studio" ? S.stuFrom : "overview");
   const home = `<button class="stu-home" data-act="go" data-v="${back}" aria-label="Back" title="Back"><img src="/brand/favicon.svg" alt=""><span>${ic("arrowr")}</span></button>`;
   if (!c && !list.length) { box.dataset.sig = ""; box.innerHTML = `<div class="stu"><header class="stu-top">${home}<div class="stu-tt"><b>Studio</b></div></header>
@@ -8162,9 +8189,8 @@ function drawStudioReal(full) {
   if (!S.stu.lib) stuLib().then(() => { if (S.view === "studio") { stuSide(); stuTl(); } });
   if (!$("#stu .stu-body")) {                 // the frame, once: it comes in with the sidebar going out
     box.innerHTML = `<div class="stu">
-      <header class="stu-top"><div class="stu-cluster">${home}<button type="button" class="stu-ib stu-galb" data-act="stugal" title="All clips" aria-label="All clips">${ic("film")}</button><div class="stu-tt"><b id="stutitle"></b></div><span class="stu-chip" id="stuchip"></span></div><div class="stu-cluster mid">
+      <header class="stu-top"><div class="stu-cluster">${home}<button type="button" class="stu-ib stu-galb" data-act="stugal" title="All clips" aria-label="All clips">${ic("film")}</button><div class="stu-tt"><b id="stutitle"></b></div><span class="stu-chip" id="stuchip"></span><span class="stu-state" id="stustate"></span></div><span class="grow"></span><div class="stu-cluster">
         <div class="stu-ur"><button type="button" class="stu-ib" data-act="stuundo" id="stuundo" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button type="button" class="stu-ib" data-act="sturedo" id="sturedo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5M20 12H9a5 5 0 0 0 0 10h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
-        <span class="stu-state" id="stustate"></span></div><span class="grow"></span><div class="stu-cluster">
         <button class="btn" data-act="stuexport" data-dl="1" id="stuexpdl" title="Save, then download the finished clip">${ic("down")}Export</button>
         <button class="btn primary" data-act="stuexport" id="stuexp" title="Put the changes on the clip (it replaces the clip everywhere)">${ic("check")}Save</button></div></header>
       <div class="stu-body">
@@ -8253,7 +8279,7 @@ async function stuLayers(j, c) {
     const d0 = stuDraft(c2), keepDirty = S.stu.d && stuCmp(nl(S.stu.d)) !== stuCmp(nl(stuSaved(c2)));
     S.stu.d = keepDirty ? {...S.stu.d, words: d0.words, hook: d0.hook, hook_at: d0.hook_at, hook_after: d0.hook_after,
                            images: [...(S.stu.d.images || []), ...d0.images.filter(i => i.camp)], texts: [...(S.stu.d.texts || []), ...d0.texts.filter(i => i.camp)]} : d0;
-    stuReset(); drawStudio(true);
+    stuReset(); if (!keepDirty) stuDraftRestore(c2); drawStudio(true);
   } else if (r.state === "making") { stuBusyChip("Getting the layers ready", r.p ?? 0.02, r.step); stuTlProg(r.p ?? 0.02, r.step); setTimeout(() => S.view === "studio" && stuLayers(j, c), 1000); }
   else { stuBusyChip(""); $("#stustage")?.classList.remove("prep"); stuTl(); }     // no layers to be had: the clip as it is
 }
@@ -8683,7 +8709,7 @@ function stuState() {
   b.disabled = busy || !dirty;
   b.innerHTML = busy && !S.stu.dl ? `<span class="tpv-spin"></span>Saving…` : `${ic("check")}Save`;
   if (bd) { bd.disabled = busy; bd.innerHTML = busy && S.stu.dl ? `<span class="tpv-spin"></span>Exporting…` : `${ic("down")}Export`; }
-  t.textContent = busy ? "" : c.studio_error ? c.studio_error : dirty ? "Not saved" : stuHasWork(c) ? "Saved" : "";
+  t.textContent = busy ? "" : c.studio_error ? c.studio_error : dirty ? "Not saved · draft kept here" : stuHasWork(c) ? "Saved" : "";
   t.className = "stu-state" + (c.studio_error ? " bad" : dirty ? " dirty" : "");
   const u = $("#stuundo"), r = $("#sturedo"); if (u) u.disabled = !S.stu.hist?.length; if (r) r.disabled = !S.stu.fut?.length;
 }
@@ -8703,9 +8729,9 @@ function stuStep(back) {
   if (S.stu.sel === "music" && !S.stu.d.music) S.stu.sel = "video";
   if (S.stu.sel.startsWith("pc:") && !(stuCur()[1] && stuMap(stuCur()[1]).pieces[+S.stu.sel.slice(3)])) S.stu.sel = "video";
   const tx = $("#stuside"); if (tx) tx.dataset.k = "";
-  stuSide(); stuProps(); stuTl(); stuState();
+  stuDraftKeep(); stuSide(); stuProps(); stuTl(); stuState();
 }
-const stuChanged = () => { stuMark(); stuTl(); stuState(); };
+const stuChanged = () => { stuMark(); stuDraftKeep(); stuTl(); stuState(); };
 let stuRaf;
 function stuStop() { cancelAnimationFrame(stuRaf); const a = $("#stua"); if (a) a.pause(); if (stuHear) { stuHear.pause(); stuHear = null; } }
 const STU_SND = {};                 // the sound effects, loaded once, played as the playhead passes them
@@ -9364,11 +9390,12 @@ function stuCapText(i, text) {
 async function stuAct(a, d, b) {
   const [j, c] = stuCur(), v = $("#stuv");
   if (a === "stugsel") { S.stu.gsel = [d.j, d.c]; return stuGalPaint(); }
+  if (a === "stugedited") { const g = S.stu.gf ||= {cr: "", camp: ""}; g.edited = !g.edited; b.setAttribute("aria-pressed", String(!!g.edited)); return stuGalPaint(); }
   if (a === "stuopen") { const [jj, cc] = S.stu.gsel || []; if (jj) stuPick(jj, cc); return; }
   if (a === "stugal") { if (c && !stuViewOnly() && stuDirty(c) && !await ask("Leave without exporting?", "Your changes to this clip aren't on it yet.", "Leave", true)) return;
     stuStop(); S.stu.gsel = S.stu.jid ? [S.stu.jid, S.stu.cid] : null; S.stu.jid = S.stu.cid = null; S.stu.d = null; remember("studio", "", "replace"); return drawStudio(true); }
   if (a === "stupick") { if (d.j === S.stu.jid && d.c === S.stu.cid) return; if (c && stuDirty(c) && !await ask("Leave without exporting?", "Your changes to this clip aren't on it yet.", "Leave", true)) return; return stuPick(d.j, d.c); }
-  if (a === "stufromclip") { $("#clipdlg").close(); S.stu.open = true; S.stu.jid = d.j; S.stu.cid = d.c; S.stu.d = stuDraft(jobOf(d.j)?.clips.find(x => x.id === d.c)); S.stu.sel = "video"; return go("studio"); }
+  if (a === "stufromclip") { $("#clipdlg").close(); S.stu.open = true; S.stu.jid = d.j; S.stu.cid = d.c; S.stu.d = stuDraft(jobOf(d.j)?.clips.find(x => x.id === d.c)); S.stu.sel = "video"; stuDraftRestore(jobOf(d.j)?.clips.find(x => x.id === d.c)); return go("studio"); }
   if (a === "stusheet") return stuSheet(null);
   if (a === "stutool") { const again = S.stu.tool === d.k && S.stu.sheet === "side"; S.stu.tool = d.k; $$(".stu-tool").forEach(x => x.classList.toggle("on", x.dataset.k === d.k)); stuSide(); return stuSheet(again ? null : "side"); }
   if (a === "stumtab") { S.stu.mtab = d.k; return stuSide(); }
@@ -9491,7 +9518,7 @@ async function stuAct(a, d, b) {
       images: (D.images || []).map(({camp, ...x}) => x),
       ...(D.words ? {over: true, words: D.words, hook: {text: D.hook || "", at: D.hook_at || 0, after: D.hook_after ?? 4}, layers: stuLayerChanges(c, D)} : {})};
     try { const r = await send(`/api/jobs/${encodeURIComponent(j.id)}/clips/${encodeURIComponent(c.id)}/studio`, body);
-      const i = S.jobs.findIndex(y => y.id === j.id); if (i >= 0) S.jobs[i] = r; toast(dl ? "Saving. The download starts when it's ready." : "Saving. The clip updates in a few seconds.", "ok"); drawStudio(true); tick(); }
+      const i = S.jobs.findIndex(y => y.id === j.id); if (i >= 0) S.jobs[i] = r; stuDraftClear(); toast(dl ? "Saving. The download starts when it's ready." : "Saving. The clip updates in a few seconds.", "ok"); drawStudio(true); tick(); }
     catch (er) { S.stu.dl = false; toast(er.message, "bad", er.report ?? !er.status); stuState(); }
   }
 }
@@ -9690,7 +9717,7 @@ const ONCE_ACTS = new Set(["delclip", "seldel", "delcreator", "delaccount", "del
 
 async function actDispatch(a, d, b, e) {
     if (a.startsWith("stu")) return await stuAct(a, d, b);
-    if (a === "go" && d.v !== "studio" && stuIsDirty() && !await ask("Leave the Studio without saving?", "Your changes to this clip aren't on it yet. They're lost if you leave.", "Leave", true)) return;
+    if (a === "go" && d.v !== "studio" && stuIsDirty() && !await ask("Leave the Studio without saving?", "Your changes aren't on the clip yet. The draft is kept on this device, so you can pick it up when you come back.", "Leave", true)) return;
     if (a === "go") { closePops();
       if (S.tplEdit?.dirty && !await ask("Leave without saving?", "Your changes to this style are lost.", "Leave", true)) return;
       if (S.tplEdit) { tplDraftClear(); S.tplEdit = null; }
