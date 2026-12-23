@@ -1,98 +1,212 @@
-/* ClipVault Studio ASCII field: a soft colour cloud with loose clusters of small characters that fade in and out as it drifts.
-   Smooth: every character keeps its own glyph and only its opacity moves, and the cloud is drawn small and scaled up
-   (a cheap, natural blur), so it can run at full frame rate.
-   Usage: PeakAscii(canvasElement, {strength: 1}). Pauses off screen and when the tab is hidden; still for reduced motion. */
-(function () {
-  const GLYPHS = "-=+xX+x=";
-  const CLOUD = [[255, 206, 166], [255, 228, 198], [255, 192, 146], [255, 238, 220]];
-  const INK = "214,120,52";
+/* ClipVault Studio drifting-character backdrop for light pages.
+   A few warm colour pools drift under a loose grid of small characters
+   whose opacity follows a slow noise field, so clusters gather and
+   dissolve instead of blinking. The colour layer is painted on a tiny
+   off-screen canvas and scaled up, which gives a soft blur for almost
+   no cost. Decoration only: about 30 frames a second, pixel ratio
+   capped, paused off screen or in a hidden tab, and a single still
+   frame for reduced-motion or data-saving visitors.
 
-  const P = new Uint8Array(512);
-  (function () { const p = []; for (let i = 0; i < 256; i++) p[i] = i;
-    let s = 7; for (let i = 255; i > 0; i--) { s = (s * 16807) % 2147483647; const j = s % (i + 1); [p[i], p[j]] = [p[j], p[i]]; }
-    for (let i = 0; i < 512; i++) P[i] = p[i & 255]; })();
-  const ease = t => t * t * (3 - 2 * t);
-  function vnoise(x, y) {
-    const xi = Math.floor(x), yi = Math.floor(y), u = ease(x - xi), v = ease(y - yi);
-    const h = (a, b) => P[(P[a & 255] + b) & 511] / 255;
-    const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+   Usage: PeakAscii(canvasElement, {cell: 11, line: 17, strength: 1})
+   returns a stop() function. */
+(function () {
+  "use strict";
+
+  var GLYPHS = "-=+xX+x=";
+  var POOLS = [
+    [255, 206, 166], [255, 228, 198], [255, 192, 146], [255, 238, 220]
+  ];
+  var INK = "214,120,52";
+  var FRAME_MS = 1000 / 30;
+
+  /* Deterministic shuffled lattice for value noise. */
+  var LATTICE = new Uint8Array(512);
+  (function seed() {
+    var order = [];
+    for (var i = 0; i < 256; i++) order[i] = i;
+    var s = 987654321;
+    for (var j = 255; j > 0; j--) {
+      s = (s * 48271) % 2147483647;
+      var k = s % (j + 1);
+      var tmp = order[j]; order[j] = order[k]; order[k] = tmp;
+    }
+    for (var n = 0; n < 512; n++) LATTICE[n] = order[n & 255];
+  })();
+
+  function smooth(t) { return t * t * (3 - 2 * t); }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function fade(a, b, x) { return smooth(clamp01((x - a) / (b - a))); }
+
+  function latticeNoise(x, y) {
+    var xi = Math.floor(x), yi = Math.floor(y);
+    var u = smooth(x - xi), v = smooth(y - yi);
+    function at(a, b) { return LATTICE[(LATTICE[a & 255] + b) & 511] / 255; }
+    var top = at(xi, yi) + (at(xi + 1, yi) - at(xi, yi)) * u;
+    var bottom = at(xi, yi + 1) + (at(xi + 1, yi + 1) - at(xi, yi + 1)) * u;
+    return top + (bottom - top) * v;
   }
-  const noise = (x, y) => vnoise(x, y) * .65 + vnoise(x * 2.1 + 17, y * 2.1 + 5) * .35;
-  const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+  function fieldNoise(x, y) {
+    return latticeNoise(x, y) * 0.65 + latticeNoise(x * 2.1 + 17, y * 2.1 + 5) * 0.35;
+  }
 
   function PeakAscii(canvas, opts) {
-    opts = Object.assign({cell: 11, line: 17, strength: 1}, opts || {});
-    const ctx = canvas.getContext("2d");
-    const cloud = document.createElement("canvas"), cctx = cloud.getContext("2d");
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let w = 0, h = 0, raf = 0, visible = true, cells = [];
-    const t0 = performance.now();
+    if (!canvas || !canvas.getContext) return function () {};
+    opts = opts || {};
+    var cell = Math.max(6, Number(opts.cell) || 11);
+    var line = Math.max(10, Number(opts.line) || 17);
+    var strength = opts.strength === undefined ? 1 : Number(opts.strength);
+    if (!isFinite(strength)) strength = 1;
 
-    const band = y => { const v = y / h; return smooth(.12, .5, v) * smooth(1.04, .84, v); };
+    var ctx = canvas.getContext("2d");
+    if (!ctx) return function () {};
+    var cloud = document.createElement("canvas");
+    var cloudCtx = cloud.getContext("2d");
 
-    function size() {
-      const r = canvas.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
-      w = Math.max(1, Math.round(r.width)); h = Math.max(1, Math.round(r.height));
-      canvas.width = w * dpr; canvas.height = h * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      cloud.width = Math.max(8, Math.round(w / 10)); cloud.height = Math.max(8, Math.round(h / 10));
-      cells = [];                                         // every character keeps its glyph; only opacity changes
-      for (let y = 4, row = 0; y < h; y += opts.line, row++) {
-        const m = band(y);
-        if (m < .03) continue;
-        for (let x = (row % 2) * opts.cell * .5; x < w; x += opts.cell) {
-          const k = P[(P[(x / opts.cell) & 255] + row) & 511];
-          cells.push({x, y, m, g: GLYPHS[k % GLYPHS.length], o: (k % 7) / 7});
+    var motionQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    var saveData = !!(navigator.connection && navigator.connection.saveData);
+    var width = 0, height = 0, raf = 0, lastFrame = 0, started = 0;
+    var visible = true, stopped = false, cells = [];
+
+    function still() { return saveData || !!(motionQuery && motionQuery.matches); }
+
+    /* Characters sit in a horizontal band: full strength through the
+       middle, fading out toward the top and bottom edges. Each cell
+       keeps one glyph for its whole life; only its opacity moves. */
+    function buildCells() {
+      cells = [];
+      for (var y = 4, row = 0; y < height; y += line, row++) {
+        var band = fade(0.12, 0.5, y / height) * fade(1.04, 0.84, y / height);
+        if (band < 0.03) continue;
+        var offset = (row % 2) * cell * 0.5;
+        for (var x = offset; x < width; x += cell) {
+          var pick = LATTICE[(LATTICE[Math.round(x / cell) & 255] + row) & 511];
+          cells.push({
+            x: x, y: y, band: band,
+            glyph: GLYPHS[pick % GLYPHS.length],
+            jitter: (pick % 7) / 7
+          });
         }
       }
     }
 
-    function draw(now) {
-      const t = (now - t0) / 1000;
-      // the cloud, drawn at a tenth of the size and stretched: soft without an expensive blur
-      const cw = cloud.width, ch = cloud.height;
-      cctx.clearRect(0, 0, cw, ch);
-      CLOUD.forEach((c, i) => {
-        const bx = (.15 + i * .24 + Math.sin(t * .09 + i * 1.9) * .07) * cw;
-        const by = (.68 + Math.cos(t * .07 + i * 1.3) * .08) * ch;
-        const r = (.38 + (i % 2) * .1) * Math.max(cw, ch * 1.6);
-        const g = cctx.createRadialGradient(bx, by, 0, bx, by, r);
-        g.addColorStop(0, `rgba(${c},.62)`); g.addColorStop(.55, `rgba(${c},.25)`); g.addColorStop(1, `rgba(${c},0)`);
-        cctx.fillStyle = g; cctx.fillRect(0, 0, cw, ch);
-      });
-      ctx.clearRect(0, 0, w, h);
-      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(cloud, 0, 0, w, h);
-      const top = ctx.createLinearGradient(0, 0, 0, h * .5);
-      top.addColorStop(0, "#fff"); top.addColorStop(.6, "rgba(255,255,255,.75)"); top.addColorStop(1, "rgba(255,255,255,0)");
-      ctx.fillStyle = top; ctx.fillRect(0, 0, w, h * .5);
+    function resize() {
+      var rect = canvas.getBoundingClientRect();
+      var ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+      width = Math.max(1, Math.round(rect.width));
+      height = Math.max(1, Math.round(rect.height));
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      cloud.width = Math.max(8, Math.round(width / 10));
+      cloud.height = Math.max(8, Math.round(height / 10));
+      buildCells();
+    }
 
-      // the characters: each one fades in and out with the drifting noise
-      ctx.font = `400 ${opts.line - 5}px ui-monospace, "Cascadia Mono", Consolas, monospace`;
+    function draw(now) {
+      if (!started) started = now;
+      var t = still() ? 8 : (now - started) / 1000;
+
+      /* Warm pools on the tiny canvas, scaled up for a free blur. */
+      var cw = cloud.width, ch = cloud.height;
+      cloudCtx.clearRect(0, 0, cw, ch);
+      POOLS.forEach(function (rgb, i) {
+        var cx = (0.15 + i * 0.24 + Math.sin(t * 0.09 + i * 1.9) * 0.07) * cw;
+        var cy = (0.68 + Math.cos(t * 0.07 + i * 1.3) * 0.08) * ch;
+        var radius = (0.38 + (i % 2) * 0.1) * Math.max(cw, ch * 1.6);
+        var grad = cloudCtx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+        var base = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",";
+        grad.addColorStop(0, base + "0.62)");
+        grad.addColorStop(0.55, base + "0.25)");
+        grad.addColorStop(1, base + "0)");
+        cloudCtx.fillStyle = grad;
+        cloudCtx.fillRect(0, 0, cw, ch);
+      });
+
+      ctx.clearRect(0, 0, width, height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(cloud, 0, 0, width, height);
+
+      /* White fade across the top so page text stays readable. */
+      var top = ctx.createLinearGradient(0, 0, 0, height * 0.5);
+      top.addColorStop(0, "#ffffff");
+      top.addColorStop(0.6, "rgba(255,255,255,0.75)");
+      top.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = top;
+      ctx.fillRect(0, 0, width, height * 0.5);
+
+      ctx.font = "400 " + (line - 5) + "px ui-monospace, 'Cascadia Mono', Consolas, monospace";
       ctx.textBaseline = "top";
-      const sx = t * .045, sy = t * .028;
-      for (const c of cells) {
-        const n = noise(c.x * .012 + sx, c.y * .03 - sy) + c.o * .06;
-        const a = smooth(.5, .78, n) * c.m * opts.strength * .5;
-        if (a < .02) continue;
-        ctx.fillStyle = `rgba(${INK},${a.toFixed(3)})`;
-        ctx.fillText(c.g, c.x, c.y);
+      var driftX = t * 0.045, driftY = t * 0.028;
+      for (var i = 0; i < cells.length; i++) {
+        var c = cells[i];
+        var n = fieldNoise(c.x * 0.012 + driftX, c.y * 0.03 - driftY) + c.jitter * 0.06;
+        var alpha = fade(0.5, 0.78, n) * c.band * strength * 0.5;
+        if (alpha < 0.02) continue;
+        ctx.fillStyle = "rgba(" + INK + "," + alpha.toFixed(3) + ")";
+        ctx.fillText(c.glyph, c.x, c.y);
       }
     }
 
-    function loop(now) {
+    function frame(now) {
       raf = 0;
-      if (!visible || document.hidden) return;
-      draw(now);
-      raf = requestAnimationFrame(loop);
+      if (stopped || still()) return;
+      if (now - lastFrame >= FRAME_MS) {
+        lastFrame = now;
+        draw(now);
+      }
+      if (visible && !document.hidden) raf = requestAnimationFrame(frame);
     }
-    const start = () => { if (!raf && !still) raf = requestAnimationFrame(loop); };
-    size(); draw(performance.now());
-    new ResizeObserver(() => { size(); draw(performance.now()); }).observe(canvas);
-    try { new IntersectionObserver(es => { visible = es[0].isIntersecting; if (visible) start(); }).observe(canvas); } catch {}
-    document.addEventListener("visibilitychange", start);
-    start();
+
+    function kick() {
+      if (stopped) return;
+      if (still()) { draw(performance.now()); return; }
+      if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
+    }
+
+    function onVisibility() { if (!document.hidden) kick(); }
+    function onMotionChange() {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      kick();
+    }
+
+    var resizeObserver = null;
+    if (window.ResizeObserver) {
+      resizeObserver = new ResizeObserver(function () { resize(); kick(); });
+      resizeObserver.observe(canvas);
+    } else {
+      window.addEventListener("resize", resize);
+    }
+    var intersection = null;
+    if (window.IntersectionObserver) {
+      try {
+        intersection = new IntersectionObserver(function (entries) {
+          visible = entries[0].isIntersecting;
+          if (visible) kick();
+        });
+        intersection.observe(canvas);
+      } catch (e) { intersection = null; }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    if (motionQuery && motionQuery.addEventListener) motionQuery.addEventListener("change", onMotionChange);
+
+    resize();
+    draw(performance.now());
+    kick();
+
+    return function stop() {
+      if (stopped) return;
+      stopped = true;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      if (resizeObserver) resizeObserver.disconnect();
+      else window.removeEventListener("resize", resize);
+      if (intersection) intersection.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (motionQuery && motionQuery.removeEventListener) motionQuery.removeEventListener("change", onMotionChange);
+    };
   }
+
   window.PeakAscii = PeakAscii;
 })();
