@@ -1,104 +1,118 @@
-# Putting ClipVault Studio on a server
+# Running ClipVault Studio on a server
 
-ClipVault Studio runs as three containers on one Linux server: the app, PostgreSQL, and Caddy (which handles HTTPS).
+One Linux server, three containers: the app, PostgreSQL, and Caddy terminating HTTPS.
+This guide assumes Docker is already installed and you can edit a text file on the server.
 
-## What you need
+## Before you start
 
-- A Linux server with Docker. Clipping is CPU work: plan on **8+ CPU cores, 16 GB RAM and 200+ GB of disk** if
-  several people will use it. Transcription runs at roughly 10x real time per video on 4 cores.
-- A domain name pointing at the server (an `A` record).
-- An AI key (see "Choose your AI" in the README). Optional: a Google "Web application" OAuth client, and an SMTP
-  service for emails.
+- **Size the box for CPU work.** Clipping is processor-bound. One person is fine on a small
+  server; several active users want **8+ CPU cores, 16 GB RAM and 200+ GB of disk**.
+  Transcription runs at roughly ten times real time per video on four cores.
+- **A domain** with an `A` record pointing at the server, if you want public HTTPS.
+- **An AI key** (or a local Ollama model — see the Docker note below). Optional extras: a Google
+  "Web application" OAuth client for sign-in/YouTube, and any SMTP service for email.
 
-## Steps
+## Bring it up
 
-1. Copy this folder to the server (or `git clone` it there).
-2. `cp .env.example .env` and fill it in: the AI lines, `CLIPVAULT_STUDIO_DOMAIN`, `POSTGRES_PASSWORD`, and
-   `COMPOSE_PROFILES=own-https` if the server is ClipVault Studio's alone. Put key files, if you use files, in `./secrets/`.
-3. `docker compose up -d --build`
-   The first start downloads the speech model (about 480 MB) and creates the database tables.
-4. Open `https://your-domain` and sign up. With Docker, accounts are on (`CLIPVAULT_STUDIO_ACCOUNTS=1`), so everyone signs in.
-   Every new account is a normal user.
-5. Make yourself an admin, on the server: `docker compose exec app python -m studio.admin grant you@example.com`
-   The admin dashboard is then at `https://your-domain/admin`. It answers "not found" for everyone who is not an
-   admin, and no page or web request can make someone an admin: only that command can.
-6. Sign in as that admin, open **Settings, AI**, and add your AI key there (or put it in `.env`).
+1. Get the code onto the server: `git clone https://github.com/sattuuv/cvcstudio.git`
+2. `cp .env.example .env`, then fill in the AI lines, `CLIPVAULT_STUDIO_DOMAIN`,
+   `POSTGRES_PASSWORD`, and `COMPOSE_PROFILES=own-https` when this server exists only for
+   Studio. Key files, if you use them, live in `./secrets/` — never commit `.env` or `secrets/`.
+3. `docker compose up -d --build`. The first start downloads the speech model (about 480 MB)
+   and creates the tables, so the first minutes are not representative.
+4. Open `https://your-domain` and sign up. Docker turns accounts on
+   (`CLIPVAULT_STUDIO_ACCOUNTS=1`), so everyone signs in; every new account starts as a normal
+   user.
+5. Promote yourself from the server shell:
+   `docker compose exec app python -m studio.admin grant you@example.com`
+   The admin page is then at `https://your-domain/admin`. It answers "not found" to everyone
+   else, and no web request can grant admin — only that command can.
+6. Sign in as admin, open **Settings → AI**, and save your key there (or keep it in `.env`).
 
-## Connecting YouTube, Instagram and TikTok
+**Using Ollama on the host?** From inside the container, `localhost` means the container, not
+your server. Point Studio at the host address (for example `host.docker.internal`) and make
+sure Ollama accepts connections from the container network. This is the single most common
+"works on my machine, dead in Docker" report for self-hosted clippers.
 
-People connect their accounts with one click in **Settings, Connected apps**: they press Connect, sign in on the
-platform's own page, and come back. For that, the server needs one app registered with each platform. An admin can
-do it right there: press **Set up** on a platform, follow the steps shown, and paste the app's id and secret (or put
-them in `.env`, see `.env.example`). The redirect address to register is shown in the panel, with a Copy button.
+## Connect posting accounts
 
-- **YouTube** (Google Cloud): an OAuth client of type Web application, with YouTube Data API v3 turned on. Until
-  Google verifies the app, people see a warning screen and uploads stay private.
-- **Instagram** (Meta for Developers): a Business app with Instagram (API setup with Instagram login). Works with
-  Creator and Business accounts. Until Meta reviews the app, only accounts added as testers can connect. Instagram
-  fetches each clip from a one-hour signed link on your site, so the site needs a public https address.
-- **TikTok** (TikTok for Developers): an app with Login Kit and the Content Posting API (Direct Post), scopes
-  `user.info.basic` and `video.publish`. Until TikTok audits the app, clips are posted as private (ClipVault Studio does
-  this by itself and says so on the account).
+Each person connects their own accounts in **Settings → Connected apps**: Connect, sign in on
+the platform's own page, done. The server needs one developer app per platform; an admin can
+register it from that same panel (**Set up** shows the steps and the exact redirect address to
+paste, with a Copy button) or through `.env`.
 
-Instagram and TikTok only accept https redirect addresses.
+- **YouTube** — Google Cloud OAuth client (Web application) with YouTube Data API v3 enabled.
+  Until Google verifies the app, users see a warning screen and uploads stay private; public
+  posting needs Google's API audit.
+- **Instagram** — Meta for Developers Business app with Instagram login. Creator/Business
+  accounts only. Until Meta reviews the app, only tester accounts can connect. Instagram pulls
+  each clip from a one-hour signed link, so the site must be reachable over public HTTPS.
+- **TikTok** — Login Kit plus Content Posting API (Direct Post), scopes `user.info.basic` and
+  `video.publish`. Until TikTok audits the app, posts land as private; Studio does that itself
+  and labels the account so nobody is surprised.
 
-## Google setup (sign-in and YouTube)
+Instagram and TikTok refuse non-HTTPS redirect addresses, so finish the domain/HTTPS step first.
 
-In Google Cloud, create an OAuth client of type **Web application** with these redirect URIs:
+## Google sign-in
+
+One Web-application OAuth client covers both sign-in and YouTube. Register both redirect URIs:
 
 - `https://your-domain/auth/google/callback`
 - `https://your-domain/oauth/youtube/callback`
 
-Enable **YouTube Data API v3** in the same project. Posting publicly to YouTube needs Google's API audit;
-until then uploads from the API stay private.
-
 ## Email
 
-Set the `CLIPVAULT_STUDIO_SMTP_*` lines and `CLIPVAULT_STUDIO_MAIL_FROM` to send password-reset and confirmation emails through any
-SMTP service. On a public site also set `CLIPVAULT_STUDIO_VERIFY_EMAIL=1`, so people confirm their address before clipping.
-Without SMTP on an HTTPS site, no reset emails can be sent.
+Password resets and address confirmation need SMTP: set the `CLIPVAULT_STUDIO_SMTP_*` lines and
+`CLIPVAULT_STUDIO_MAIL_FROM`. On a public site also set `CLIPVAULT_STUDIO_VERIFY_EMAIL=1` so
+people prove the address before clipping. No SMTP on an HTTPS site means no reset emails — plan
+for that before locking yourself out.
 
-## Good to know
+## Running it day to day
 
-- **Data**: everything lives in two Docker volumes, `pgdata` (accounts, AI usage) and `data` (videos, clips).
-  Back both up. `docker compose exec db pg_dump -U clipvault-studio clipvault-studio > backup.sql` dumps the database.
-- **Capacity**: `CLIPVAULT_STUDIO_JOB_WORKERS` is how many videos are processed at once; `CLIPVAULT_STUDIO_MAX_LIVE` is how many live
-  streams are recorded at once. Raise them only as far as the CPU allows.
-- **One server only**: jobs and live recordings run inside the app process. Do not start a second copy of the app
-  against the same data.
-- **YouTube downloads from data centres** are sometimes refused by YouTube ("confirm you're not a bot"). If links
-  fail on the server but work at home, the server's address is the cause. ClipVault Studio then pauses YouTube links for a
-  few minutes and says so; uploads and Twitch or Kick links keep working.
-- **Updates**: `git pull && docker compose up -d --build`. A restart pauses videos in progress (they pick up
-  where they stopped) and live recordings (clips already found are finished from the saved stream).
-- **Open sign-up**: anyone who can reach the site can make an account and use your AI key. On a public address,
-  keep the limits in `.env` sensible, or put the site behind your own access control.
+- **Back up both volumes**: `pgdata` (accounts, AI usage) and `data` (videos, clips).
+  `docker compose exec db pg_dump -U clipvault-studio clipvault-studio > backup.sql` dumps the
+  database; copy the `data` volume alongside it. A backup you have never restored is a hope,
+  not a backup — test one restore.
+- **Capacity knobs**: `CLIPVAULT_STUDIO_JOB_WORKERS` (videos processed at once) and
+  `CLIPVAULT_STUDIO_MAX_LIVE` (live streams recorded at once). Raise only as far as CPU allows;
+  over-subscribing makes every job slower, not more jobs finish.
+- **One app copy only.** Jobs and live recordings run inside the app process. Never start a
+  second copy against the same data.
+- **YouTube refusing the server.** Data-centre addresses sometimes get "confirm you're not a
+  bot". Links then fail on the server while working at home — that is the address, not your
+  install. Studio pauses YouTube links for a few minutes and says so; uploads and Twitch/Kick
+  keep working.
+- **Updates**: `git pull && docker compose up -d --build`. Restarts pause in-progress videos
+  (they resume) and live recordings (clips already found finish from the saved stream).
+- **Open sign-up spends your key.** Anyone who can reach the site can register and use your AI
+  key. On a public address keep the `.env` limits sensible, or put the site behind your own
+  access control.
 
-## A server that already runs other sites
+## Sharing a server with other sites
 
-Leave `COMPOSE_PROFILES=own-https` out of `.env`. ClipVault Studio then listens only on `127.0.0.1:8765` and the web
-server that is already there forwards the domain to it: see `deploy/nginx-clipvault-studio.conf`, or
-`deploy/docker-compose.traefik.yml` for Traefik.
+Leave `COMPOSE_PROFILES=own-https` out of `.env`. Studio then listens on `127.0.0.1:8765` only,
+and your existing web server forwards the domain: `deploy/nginx-clipvault-studio.conf` for
+nginx, `deploy/docker-compose.traefik.yml` for Traefik.
 
-## Cloudflare CDN in front
+## Behind Cloudflare
 
 With the record proxied (orange cloud):
 
-- Set `CLIPVAULT_STUDIO_CLIENT_IP_HEADER=CF-Connecting-IP` in `.env`, so rate limits see each visitor, not Cloudflare. The
-  header is only believed for connections that really come from Cloudflare's address ranges.
-- Images, videos and scripts under `/brand/` and `/assets/` are cached by Cloudflare automatically. Signed-in
-  pages, clips and the API send `private` or `no-store` and are never cached by Cloudflare.
-- Use SSL/TLS mode Full (strict) with a Cloudflare origin certificate in `secrets/` and
+- Set `CLIPVAULT_STUDIO_CLIENT_IP_HEADER=CF-Connecting-IP` so rate limits see visitors, not
+  Cloudflare. The header is trusted only from Cloudflare's own address ranges.
+- `/brand/` and `/assets/` are cached by Cloudflare automatically; signed-in pages, clips and
+  the API send `private`/`no-store` and are never cached.
+- Use SSL/TLS **Full (strict)** with a Cloudflare origin certificate in `secrets/` and
   `CLIPVAULT_STUDIO_CADDYFILE=Caddyfile.origin`.
-- Cloudflare's standard plans refuse requests over 100 MB. ClipVault Studio sends big uploads in pieces
-  (`CLIPVAULT_STUDIO_UPLOAD_PART_MB`, 40 by default), so large files still work.
+- Standard Cloudflare plans refuse requests over 100 MB; Studio uploads big files in pieces
+  (`CLIPVAULT_STUDIO_UPLOAD_PART_MB`, 40 by default), so large files still get through.
 
-## Speech to text on a graphics card
+## Faster speech-to-text on a GPU box
 
-Optional. A second machine with an NVIDIA card can do most of the transcription much faster:
-`deploy/gpu/docker-compose.yml` runs it, and `CLIPVAULT_STUDIO_ASR_URL` plus `CLIPVAULT_STUDIO_ASR_TOKEN` on the main server point
-at it. Keep its port closed to the internet. If it is unreachable, the main server carries on with its own
-processor.
+Optional: `deploy/gpu/docker-compose.yml` runs transcription on a second machine with an NVIDIA
+card. Point the main server at it with `CLIPVAULT_STUDIO_ASR_URL` and
+`CLIPVAULT_STUDIO_ASR_TOKEN`, keep its port closed to the internet, and know the fallback: if
+the GPU box is unreachable, the main server transcribes on its own CPU.
 
-> Upgrading from the original project: old `PEAKCUT_*` environment variables are still read as a
-> fallback, so an existing `.env` keeps working. New setups should use `CLIPVAULT_STUDIO_*`.
+> Upgrading from the original project: old `PEAKCUT_*` variables are still read as a fallback,
+> so an existing `.env` keeps working. New setups should use `CLIPVAULT_STUDIO_*`.

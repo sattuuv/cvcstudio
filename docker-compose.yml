@@ -1,8 +1,18 @@
 # ClipVault Studio on one server: the app, PostgreSQL, and Caddy for HTTPS.
 # Copy .env.example to .env, fill it in, then:  docker compose up -d --build
 # A server of its own: also set COMPOSE_PROFILES=own-https in .env. A shared server: see deploy/nginx-clipvault-studio.conf.
+# Container logs are capped and rotated: Docker's default json-file driver never rotates,
+# and one chatty container can fill a small server's disk. 10 MB x 3 files per service.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+    compress: "true"
+
 services:
   db:
+    logging: *default-logging
     image: postgres:16-alpine
     mem_limit: ${CLIPVAULT_STUDIO_DB_MEM_LIMIT:-0}
     restart: unless-stopped
@@ -19,9 +29,12 @@ services:
       retries: 6
 
   app:
+    logging: *default-logging
     build: .
     image: clipvault-studio-app:latest
     restart: unless-stopped
+    # give in-progress work a moment to note where it stopped before the container is killed
+    stop_grace_period: 30s
     depends_on:
       db:
         condition: service_healthy
@@ -54,6 +67,7 @@ services:
   # COMPOSE_PROFILES=own-https,recorder). It only needs a restart when studio/recorder.py or studio/capture.py
   # change, and then only while nothing is recording:  docker compose up -d --force-recreate recorder
   recorder:
+    logging: *default-logging
     profiles: ["recorder"]
     image: clipvault-studio-app:latest
     depends_on: [app]
@@ -72,6 +86,7 @@ services:
 
   # Only on a server ClipVault Studio has to itself: add COMPOSE_PROFILES=own-https to .env and Caddy handles HTTPS.
   caddy:
+    logging: *default-logging
     profiles: ["own-https"]
     image: caddy:2
     restart: unless-stopped
