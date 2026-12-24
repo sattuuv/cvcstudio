@@ -1,80 +1,149 @@
-"""Deleting never takes more than was asked for: a video can go while its clips stay, a streamer can go while their
-videos move to All videos, and stopping a recording can skip the rest of that stream instead of starting it again.
-Runs against the code directly, with its own empty data folder."""
-import os, sys, tempfile
-os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-keep-"); os.environ["DATABASE_URL"] = ""
+"""Selective deletion: removing a video, a streamer, or stopping a recording
+must leave everything that was not named in the request untouched.
+
+This talks to the application modules directly and uses a fresh data
+directory created just for the run.
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-keep-")
+os.environ["DATABASE_URL"] = ""
 sys.path.insert(0, ".")
-from pathlib import Path   # noqa: E402
-from studio import account, auth, config, creators, ctx, db, jobs, live, profiles   # noqa: E402
+
+from studio import account, auth, config, creators, ctx, db, jobs, live, profiles  # noqa: E402
+
 db.init()
-fails = []
+failures = []
 
 
-def check(n, ok, x=""):
-    print(("PASS " if ok else "FAIL ") + n + (f"  {x}" if x and not ok else "")); ok or fails.append(n)
+def record(label, condition, detail=""):
+    suffix = f"  {detail}" if detail and not condition else ""
+    print(("PASS " if condition else "FAIL ") + label + suffix)
+    if not condition:
+        failures.append(label)
 
 
-def video(creator=None, n=2):
-    j = jobs.create({"type": "file", "path": "", "name": "v.mp4"}, {}, enqueue=False, creator=creator)
-    d = Path(j["dir"]); (d / "clips").mkdir(parents=True, exist_ok=True)
-    (d / "source.mp4").write_bytes(b"v" * 5000)
-    for i in range(n):
-        cid = f"clip{i + 1:02d}"
-        for ext in ("mp4", "jpg"):
-            (d / "clips" / f"{cid}.{ext}").write_bytes(b"x" * 100)
-        j["clips"].append({"id": cid, "status": "done", "file": f"{cid}.mp4", "cover": f"{cid}.jpg", "title": "t", "start": 0, "end": 10})
-    j.update(status="done", source_path=str(d / "source.mp4")); jobs.save(j)
-    return j
+def make_video(owner_creator=None, clip_count=2):
+    """Create a finished job with a source file and the given number of clips."""
+    job = jobs.create(
+        {"type": "file", "path": "", "name": "v.mp4"},
+        {},
+        enqueue=False,
+        creator=owner_creator,
+    )
+    folder = Path(job["dir"])
+    (folder / "clips").mkdir(parents=True, exist_ok=True)
+    (folder / "source.mp4").write_bytes(b"v" * 5000)
+    for number in range(1, clip_count + 1):
+        clip_id = f"clip{number:02d}"
+        for extension in ("mp4", "jpg"):
+            (folder / "clips" / f"{clip_id}.{extension}").write_bytes(b"x" * 100)
+        job["clips"].append(
+            {
+                "id": clip_id,
+                "status": "done",
+                "file": f"{clip_id}.mp4",
+                "cover": f"{clip_id}.jpg",
+                "title": "t",
+                "start": 0,
+                "end": 10,
+            }
+        )
+    job.update(status="done", source_path=str(folder / "source.mp4"))
+    jobs.save(job)
+    return job
 
 
-u, _ = auth._create("keep@example.com", "Keep", password_hash="x")
-with ctx.as_user(u.id):
-    # ---- a video goes, its clips stay
-    j = video()
-    d = Path(j["dir"])
-    check("deleting a video but keeping its clips works", account.drop_video(j["id"]))
-    kept = jobs.get(j["id"])
-    check("...the whole video file is gone", not (d / "source.mp4").exists())
-    check("...the clips, their covers and the video's entry stay", kept is not None and len(kept["clips"]) == 2
-          and all((d / "clips" / f"clip0{i}.mp4").exists() for i in (1, 2)))
-    check("...and it says the video was deleted", kept.get("video_deleted") is True)
-    empty = video(n=0)
-    check("a video with no clips is simply deleted", account.drop_video(empty["id"]) and jobs.get(empty["id"]) is None)
-    full = video()
-    check("deleting a video with its clips removes all of it", jobs.delete(full["id"]) and not Path(full["dir"]).exists())
-    many = [video(), video()]
-    r = account.delete_many([x["id"] for x in many], [], keep_clips=True)
-    check("several videos at once can keep their clips", r["videos"] == 2 and all(jobs.get(x["id"]) and len(jobs.get(x["id"])["clips"]) == 2 for x in many))
+owner, _ = auth._create("keep@example.com", "Keep", password_hash="x")
 
-    # ---- a streamer goes, their videos stay
-    c = creators.create({"name": "Moves"})
-    v = video(c["id"])
-    old = Path(v["dir"])
-    r = account.delete_creator(c["id"], keep_videos=True)
-    moved = jobs.get(v["id"])
-    check("deleting a streamer can keep their videos", r["ok"] and moved is not None)
-    check("...filed under no streamer, in the account's own videos", moved["creator"] is None and Path(moved["dir"]).parent == config.user_dir(u.id) / "jobs")
-    check("...with their clips and files moved along", all((Path(moved["dir"]) / "clips" / f"clip0{i}.mp4").exists() for i in (1, 2)) and not old.exists())
-    check("...and the paths inside point at the new place", moved["source_path"].startswith(moved["dir"]))
-    check("...and the streamer itself is gone", creators.get(c["id"]) is None)
-    c2 = creators.create({"name": "Goes"})
-    v2 = video(c2["id"])
-    account.delete_creator(c2["id"])
-    check("deleting a streamer with their videos removes those too", jobs.get(v2["id"]) is None)
+with ctx.as_user(owner.id):
+    # Removing the source video while retaining its clips.
+    first = make_video()
+    first_folder = Path(first["dir"])
+    record("deleting a video but keeping its clips works", account.drop_video(first["id"]))
+    remaining = jobs.get(first["id"])
+    record("...the whole video file is gone", not (first_folder / "source.mp4").exists())
+    record(
+        "...the clips, their covers and the video's entry stay",
+        remaining is not None
+        and len(remaining["clips"]) == 2
+        and all((first_folder / "clips" / f"clip0{i}.mp4").exists() for i in (1, 2)),
+    )
+    record("...and it says the video was deleted", remaining.get("video_deleted") is True)
 
-    # ---- stopping a recording can skip the rest of that stream
-    c3 = creators.create({"name": "Skip", "channel": "https://kick.com/skipper", "auto_watch": True})
-    c3 = creators.get(c3["id"]); c3["skip_stream"] = True; creators._write(c3)
-    started = []
-    real_live, real_start = profiles.live_shared, live.start_session
-    live.start_session = lambda cr, url: started.append(url)
-    profiles.live_shared = lambda plat, url: {"live": True}
-    live._watch_one(creators.get(c3["id"]))
-    check("a stream that was stopped by hand isn't started again while it's still on", not started and creators.get(c3["id"]).get("skip_stream"))
-    profiles.live_shared = lambda plat, url: {"live": False}
-    live._watch_one(creators.get(c3["id"]))
-    check("...once they're offline, auto-record is back to normal", not creators.get(c3["id"]).get("skip_stream"))
-    profiles.live_shared, live.start_session = real_live, real_start
+    clipless = make_video(clip_count=0)
+    record(
+        "a video with no clips is simply deleted",
+        account.drop_video(clipless["id"]) and jobs.get(clipless["id"]) is None,
+    )
 
-print("ALL PASSED" if not fails else f"{len(fails)} FAILED")
-sys.exit(1 if fails else 0)
+    whole = make_video()
+    record(
+        "deleting a video with its clips removes all of it",
+        jobs.delete(whole["id"]) and not Path(whole["dir"]).exists(),
+    )
+
+    batch = [make_video(), make_video()]
+    batch_result = account.delete_many([item["id"] for item in batch], [], keep_clips=True)
+    record(
+        "several videos at once can keep their clips",
+        batch_result["videos"] == 2
+        and all(jobs.get(item["id"]) and len(jobs.get(item["id"])["clips"]) == 2 for item in batch),
+    )
+
+    # Removing a streamer while moving their videos to the account library.
+    moving_creator = creators.create({"name": "Moves"})
+    moved_video = make_video(moving_creator["id"])
+    previous_folder = Path(moved_video["dir"])
+    creator_result = account.delete_creator(moving_creator["id"], keep_videos=True)
+    relocated = jobs.get(moved_video["id"])
+    record("deleting a streamer can keep their videos", creator_result["ok"] and relocated is not None)
+    record(
+        "...filed under no streamer, in the account's own videos",
+        relocated["creator"] is None
+        and Path(relocated["dir"]).parent == config.user_dir(owner.id) / "jobs",
+    )
+    record(
+        "...with their clips and files moved along",
+        all((Path(relocated["dir"]) / "clips" / f"clip0{i}.mp4").exists() for i in (1, 2))
+        and not previous_folder.exists(),
+    )
+    record("...and the paths inside point at the new place", relocated["source_path"].startswith(relocated["dir"]))
+    record("...and the streamer itself is gone", creators.get(moving_creator["id"]) is None)
+
+    removed_creator = creators.create({"name": "Goes"})
+    removed_video = make_video(removed_creator["id"])
+    account.delete_creator(removed_creator["id"])
+    record("deleting a streamer with their videos removes those too", jobs.get(removed_video["id"]) is None)
+
+    # A manually stopped live stream stays skipped until it goes offline.
+    skipped_creator = creators.create(
+        {"name": "Skip", "channel": "https://kick.com/skipper", "auto_watch": True}
+    )
+    skipped_creator = creators.get(skipped_creator["id"])
+    skipped_creator["skip_stream"] = True
+    creators._write(skipped_creator)
+
+    started_urls = []
+    original_live_check, original_start = profiles.live_shared, live.start_session
+    live.start_session = lambda creator, url: started_urls.append(url)
+    profiles.live_shared = lambda platform, url: {"live": True}
+    live._watch_one(creators.get(skipped_creator["id"]))
+    record(
+        "a stream that was stopped by hand isn't started again while it's still on",
+        not started_urls and creators.get(skipped_creator["id"]).get("skip_stream"),
+    )
+    profiles.live_shared = lambda platform, url: {"live": False}
+    live._watch_one(creators.get(skipped_creator["id"]))
+    record(
+        "...once they're offline, auto-record is back to normal",
+        not creators.get(skipped_creator["id"]).get("skip_stream"),
+    )
+    profiles.live_shared, live.start_session = original_live_check, original_start
+
+print("ALL PASSED" if not failures else f"{len(failures)} FAILED")
+sys.exit(1 if failures else 0)

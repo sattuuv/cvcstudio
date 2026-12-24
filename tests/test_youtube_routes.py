@@ -1,141 +1,196 @@
-"""When YouTube refuses this server, links keep working: YouTube is asked as another app, then through our other
-addresses. Only when every way is refused is a link turned away, and then only for a few minutes."""
-import os, sys, tempfile
+"""Fallback routes when YouTube turns this server away.
+
+The request is retried posing as a different YouTube app, then via the
+configured alternate addresses. A link is only rejected once every route
+has been refused, and that pause lasts just a few minutes."""
+import os
+import sys
+import tempfile
+
 os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-ytroutes-")
 os.environ.update(DATABASE_URL="")
 sys.path.insert(0, ".")
-from studio import config, media   # noqa: E402
-fails = []
+from studio import config, media  # noqa: E402
+
+failures = []
 
 
-def check(n, got, want=True):
-    ok = want(got) if callable(want) else got == want
-    print(("PASS " if ok else "FAIL ") + n + ("" if ok else f"   got {got!r}")); ok or fails.append(n)
+def verify(label, actual, expected=True):
+    passed = expected(actual) if callable(expected) else actual == expected
+    print(("PASS " if passed else "FAIL ") + label + ("" if passed else f"   got {actual!r}"))
+    if not passed:
+        failures.append(label)
 
 
-YT = "https://www.youtube.com/watch?v=abc"
-BOT = RuntimeError("ERROR: [youtube] abc: Sign in to confirm you're not a bot")
+LINK = "https://www.youtube.com/watch?v=abc"
+BOT_WALL = RuntimeError("ERROR: [youtube] abc: Sign in to confirm you're not a bot")
+ALT_ADDRESS = "http://10.0.0.4:8888"
 
 
-def reset(proxies=()):
+def fresh_state(proxies=()):
     config.YT_PROXIES = list(proxies)
     media._ROUTE_REFUSED.clear()
     media._ROUTE_LAST = ""
     media._yt_refused_until = 0.0
 
 
-def asker(refuse):
-    """A stand-in for YouTube: refuses the ways named in `refuse`, answers the rest. Records what was tried."""
-    seen = []
+def fake_youtube(refused_routes):
+    """Stand-in endpoint: named routes raise the bot-wall error.
 
-    def work(x):
-        name = ("via" if x.get("proxy") else "") + ("apps" if x.get("extractor_args") else "plain")
-        seen.append((name, x.get("proxy")))
-        if name in refuse:
-            raise BOT
-        return name
-    return work, seen
+    Returns the callable plus a log of (route name, proxy) attempts.
+    """
+    attempts = []
 
+    def attempt(options):
+        route = ("via" if options.get("proxy") else "") + (
+            "apps" if options.get("extractor_args") else "plain"
+        )
+        attempts.append((route, options.get("proxy")))
+        if route in refused_routes:
+            raise BOT_WALL
+        return route
 
-reset()
-work, seen = asker(set())
-check("YouTube answering: asked straight away, nothing else", (media._yt(YT, work), seen), ("plain", [("plain", None)]))
-
-reset()
-work, seen = asker({"plain"})
-check("refused straight: asked again as another YouTube app, which works", media._yt(YT, work), "apps")
-work, seen = asker({"plain"})
-check("the way that worked is tried first next time (the refused one is skipped for a while)", (media._yt(YT, work), [s[0] for s in seen]), ("apps", ["apps"]))
-
-reset(["http://10.0.0.4:8888"])
-work, seen = asker({"plain", "apps"})
-check("both refused here: through our other address", (media._yt(YT, work), seen[-1]), ("viaplain", ("viaplain", "http://10.0.0.4:8888")))
-
-reset(["http://10.0.0.4:8888"])
+    return attempt, attempts
 
 
-def data_refused(x):     # 21 Nov: the page is handed over, the video itself is refused from this server
-    if not x.get("proxy"):
-        raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
-    return "via"
+fresh_state()
+attempt, attempts = fake_youtube(set())
+verify(
+    "YouTube answering: asked straight away, nothing else",
+    (media._yt(LINK, attempt), attempts),
+    ("plain", [("plain", None)]),
+)
+
+fresh_state()
+attempt, attempts = fake_youtube({"plain"})
+verify(
+    "refused straight: asked again as another YouTube app, which works",
+    media._yt(LINK, attempt),
+    "apps",
+)
+attempt, attempts = fake_youtube({"plain"})
+verify(
+    "the way that worked is tried first next time (the refused one is skipped for a while)",
+    (media._yt(LINK, attempt), [route for route, _proxy in attempts]),
+    ("apps", ["apps"]),
+)
+
+fresh_state([ALT_ADDRESS])
+attempt, attempts = fake_youtube({"plain", "apps"})
+verify(
+    "both refused here: through our other address",
+    (media._yt(LINK, attempt), attempts[-1]),
+    ("viaplain", ("viaplain", ALT_ADDRESS)),
+)
 
 
-check("the video itself refused (403) here: through our other address", media._yt(YT, data_refused), "via")
-reset(["http://10.0.0.4:8888"])
+def video_data_refused(options):
+    # Seen 21 Nov: page loads, but the video bytes are refused locally.
+    if options.get("proxy"):
+        return "via"
+    raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
 
 
-def section_refused(x):  # the same refusal when only a stretch is fetched (through ffmpeg)
-    if not x.get("proxy"):
-        raise RuntimeError("ERROR: ffmpeg exited with code 8")
-    return "via"
+fresh_state([ALT_ADDRESS])
+verify(
+    "the video itself refused (403) here: through our other address",
+    media._yt(LINK, video_data_refused),
+    "via",
+)
 
 
-check("...also when only a stretch of the video is fetched", media._yt(YT, section_refused), "via")
-check("...and that counts as YouTube refusing, for the one-click download offer", media.note_refusal(YT, "unable to download video data: HTTP Error 403: Forbidden"))
+def section_fetch_refused(options):
+    # Same refusal surfaced through ffmpeg when fetching one stretch.
+    if options.get("proxy"):
+        return "via"
+    raise RuntimeError("ERROR: ffmpeg exited with code 8")
 
-reset(["http://10.0.0.4:8888"])
+
+fresh_state([ALT_ADDRESS])
+verify("...also when only a stretch of the video is fetched", media._yt(LINK, section_fetch_refused), "via")
+verify(
+    "...and that counts as YouTube refusing, for the one-click download offer",
+    media.note_refusal(LINK, "unable to download video data: HTTP Error 403: Forbidden"),
+)
 
 
-def proxy_down(x):
-    if x.get("proxy"):
+def everything_down(options):
+    if options.get("proxy"):
         raise RuntimeError("Unable to connect to proxy")
-    raise BOT
+    raise BOT_WALL
 
 
+fresh_state([ALT_ADDRESS])
 try:
-    media._yt(YT, proxy_down)
-    got = "answered"
-except media.YouTubeBlocked as e:
-    got = str(e)
-check("every way refused (or the other address down): a clear message, not a raw error", got, media.YT_BLOCKED)
-check("then YouTube links are turned away at once for a few minutes", media.youtube_paused())
-work, seen = asker(set())
+    media._yt(LINK, everything_down)
+    outcome = "answered"
+except media.YouTubeBlocked as exc:
+    outcome = str(exc)
+verify(
+    "every way refused (or the other address down): a clear message, not a raw error",
+    outcome,
+    media.YT_BLOCKED,
+)
+verify("then YouTube links are turned away at once for a few minutes", media.youtube_paused())
+attempt, attempts = fake_youtube(set())
 try:
-    media._yt(YT, work)
+    media._yt(LINK, attempt)
 except media.YouTubeBlocked:
     pass
-check("...without asking YouTube again meanwhile", seen, [])
-
-reset()
+verify("...without asking YouTube again meanwhile", attempts, [])
 
 
-def broken(x):
+def private_video(_options):
     raise RuntimeError("ERROR: [youtube] abc: Video unavailable. This video is private")
 
 
+fresh_state()
 try:
-    media._yt(YT, broken)
-    got = ""
-except Exception as e:  # noqa: BLE001
-    got = (type(e).__name__, "private" in str(e))
-check("a real problem with the video is reported as it is, not retried", got, ("RuntimeError", True))
+    media._yt(LINK, private_video)
+    outcome = ""
+except Exception as exc:  # noqa: BLE001
+    outcome = (type(exc).__name__, "private" in str(exc))
+verify("a real problem with the video is reported as it is, not retried", outcome, ("RuntimeError", True))
 
-reset()
-check("other sites are asked once, plainly", media._yt("https://kick.com/x", lambda x: x), {})
+fresh_state()
+verify("other sites are asked once, plainly", media._yt("https://kick.com/x", lambda opts: opts), {})
 
-# the real functions go through the routes too
-reset()
-calls = []
+# The public helpers route the same way, not just the internal caller.
+fresh_state()
+extractor_calls = []
 
 
-class FakeYDL:
-    def __init__(self, opts): self.opts = opts
-    def __enter__(self): return self
-    def __exit__(self, *a): return False
+class StubDownloader:
+    """Minimal yt-dlp stand-in that only answers via the app route."""
+
+    def __init__(self, opts):
+        self.opts = opts
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
 
     def extract_info(self, url, download=False):
-        calls.append(self.opts.get("extractor_args"))
+        extractor_calls.append(self.opts.get("extractor_args"))
         if not self.opts.get("extractor_args"):
-            raise BOT
+            raise BOT_WALL
         return {"title": "T", "uploader": "U", "duration": 61, "is_live": False}
 
 
-real = media._ydl
-media._ydl = lambda opts: FakeYDL(opts)
-got = media.info(YT)
-media._ydl = real
-check("a link's details come through another way when the plain one is refused", (got["title"], got["duration"], len(calls)), ("T", 61.0, 2))
+original_factory = media._ydl
+media._ydl = lambda opts: StubDownloader(opts)
+try:
+    details = media.info(LINK)
+finally:
+    media._ydl = original_factory
+verify(
+    "a link's details come through another way when the plain one is refused",
+    (details["title"], details["duration"], len(extractor_calls)),
+    ("T", 61.0, 2),
+)
 
 print()
-print("ALL PASSED" if not fails else f"{len(fails)} FAILED: {fails}")
-sys.exit(1 if fails else 0)
+print("ALL PASSED" if not failures else f"{len(failures)} FAILED: {failures}")
+sys.exit(1 if failures else 0)

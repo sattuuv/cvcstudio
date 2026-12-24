@@ -1,84 +1,140 @@
-"""Free AI keys are limited per minute. A "too many requests" answer is waited out long enough to pass, the wait the
-service asks for is followed, a limit for the whole day is not waited out, and nothing is waited after the last try.
+"""Waiting out AI rate limits.
 
-Runs against the code directly, with its own empty data folder."""
-import os, sys, tempfile
+A per-minute limit is waited out for long enough, a wait requested by the
+service is honoured, a daily limit is not waited out, and no wait follows
+the final attempt. Runs directly against the code in a fresh data folder.
+"""
+
+import os
+import sys
+import tempfile
+from unittest.mock import patch
+
 os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-retry-")
 sys.path.insert(0, ".")
-from unittest.mock import patch
-from studio import ai, brain, config
-fails = []
-def check(n, got, want=True):
-    ok = want(got) if callable(want) else got == want
-    print(("PASS " if ok else "FAIL ") + n + ("" if ok else f"   got {got!r}")); ok or fails.append(n)
+
+from studio import ai, brain, config  # noqa: E402
+
+failures = []
 
 
-class Resp:
+def record(label, actual, expected=True):
+    matched = expected(actual) if callable(expected) else actual == expected
+    print(("PASS " if matched else "FAIL ") + label + ("" if matched else f"   got {actual!r}"))
+    if not matched:
+        failures.append(label)
+
+
+class StubResponse:
     def __init__(self, status, text="", headers=None):
-        self.status_code, self.text, self.headers = status, text, headers or {}
+        self.status_code = status
+        self.text = text
+        self.headers = headers or {}
 
 
-def failure(status, text="", headers=None):
+def raised_failure(status, text="", headers=None):
     try:
-        ai._fail(Resp(status, text, headers), "m")
-    except ai.AIError as e:
-        return e
+        ai._fail(StubResponse(status, text, headers), "m")
+    except ai.AIError as error:
+        return error
 
 
-# ---- what the service says is read
-check("a Retry-After header is read", failure(429, "slow down", {"retry-after": "17"}).wait, 17.0)
-check("Gemini's retryDelay is read", failure(429, '{"error":{"details":[{"retryDelay": "33s"}]}}').wait, 33.0)
-check("no wait is invented when none is given", failure(429, "slow down").wait, None)
-long_body = '{"error":{"message":"' + "x" * 400 + '","quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}'
-check("a daily limit is noticed even deep in a long answer", failure(429, long_body).daily, True)
-check("a per-minute limit is not taken for a daily one", failure(429, '{"quotaId":"PerMinute"}').daily, False)
-check("a bad request carries no wait", failure(400, "bad", {"retry-after": "5"}).wait, None)
+# Reading what the service reported.
+record("a Retry-After header is read", raised_failure(429, "slow down", {"retry-after": "17"}).wait, 17.0)
+record(
+    "Gemini's retryDelay is read",
+    raised_failure(429, '{"error":{"details":[{"retryDelay": "33s"}]}}').wait,
+    33.0,
+)
+record("no wait is invented when none is given", raised_failure(429, "slow down").wait, None)
 
-# ---- how long is waited
-rate = failure(429, "slow down")
-check("the first wait is long enough for a per-minute limit", brain.retry_wait(rate, 0), 20.0)
-check("the second wait is longer", brain.retry_wait(rate, 1), 40.0)
-check("nothing is waited after the last try", brain.retry_wait(rate, brain.TRIES - 1), None)
-check("the wait the service asks for is followed", brain.retry_wait(failure(429, "x", {"retry-after": "7"}), 0), 7.0)
-check("a very long asked wait is capped", brain.retry_wait(failure(429, "x", {"retry-after": "900"}), 0), float(brain.MAX_WAIT))
-check("a live check never waits long", brain.retry_wait(rate, 0, timeout=45), float(brain.LIVE_MAX_WAIT))
-check("a daily limit is not waited out", brain.retry_wait(failure(429, long_body), 0), None)
-check("an overloaded service is given a short wait", brain.retry_wait(failure(503, "overloaded"), 0), 5.0)
-check("a refused key is not retried", brain.retry_wait(failure(401, "bad key"), 0), None)
+daily_body = (
+    '{"error":{"message":"' + "x" * 400
+    + '","quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}'
+)
+record("a daily limit is noticed even deep in a long answer", raised_failure(429, daily_body).daily, True)
+record(
+    "a per-minute limit is not taken for a daily one",
+    raised_failure(429, '{"quotaId":"PerMinute"}').daily,
+    False,
+)
+record("a bad request carries no wait", raised_failure(400, "bad", {"retry-after": "5"}).wait, None)
 
-# ---- the whole retry loop
-sleeps = []
-answers = [failure(429, "slow down"), failure(429, "slow down"), ([{"hook": "h"}], 10, 5)]
+# Deciding how long each kind of failure waits.
+rate_limited = raised_failure(429, "slow down")
+record("the first wait is long enough for a per-minute limit", brain.retry_wait(rate_limited, 0), 20.0)
+record("the second wait is longer", brain.retry_wait(rate_limited, 1), 40.0)
+record("nothing is waited after the last try", brain.retry_wait(rate_limited, brain.TRIES - 1), None)
+record(
+    "the wait the service asks for is followed",
+    brain.retry_wait(raised_failure(429, "x", {"retry-after": "7"}), 0),
+    7.0,
+)
+record(
+    "a very long asked wait is capped",
+    brain.retry_wait(raised_failure(429, "x", {"retry-after": "900"}), 0),
+    float(brain.MAX_WAIT),
+)
+record(
+    "a live check never waits long",
+    brain.retry_wait(rate_limited, 0, timeout=45),
+    float(brain.LIVE_MAX_WAIT),
+)
+record("a daily limit is not waited out", brain.retry_wait(raised_failure(429, daily_body), 0), None)
+record(
+    "an overloaded service is given a short wait",
+    brain.retry_wait(raised_failure(503, "overloaded"), 0),
+    5.0,
+)
+record("a refused key is not retried", brain.retry_wait(raised_failure(401, "bad key"), 0), None)
+
+# The complete retry loop, with sleeping recorded instead of performed.
+recorded_sleeps = []
+queued_answers = [
+    raised_failure(429, "slow down"),
+    raised_failure(429, "slow down"),
+    ([{"hook": "h"}], 10, 5),
+]
 
 
-def fake_call(model, prompt, schema, timeout=None, *a, **k):
-    a = answers.pop(0)
-    if isinstance(a, Exception):
-        raise a
-    return a
+def answer_after_limits(model, prompt, schema, timeout=None, *args, **kwargs):
+    next_answer = queued_answers.pop(0)
+    if isinstance(next_answer, Exception):
+        raise next_answer
+    return next_answer
 
 
-with patch.object(config, "ai_ready", return_value=True), patch.object(ai, "models", return_value=["m1"]), \
-        patch.object(ai, "call", side_effect=fake_call), patch.object(brain.time, "sleep", side_effect=sleeps.append):
-    out, model, used = brain.ask_ai("p")
-check("a limited key gets an answer on the third try", out, [{"hook": "h"}])
-check("it waited 20 then 40 seconds", sleeps, [20.0, 40.0])
+with patch.object(config, "ai_ready", return_value=True), patch.object(
+    ai, "models", return_value=["m1"]
+), patch.object(ai, "call", side_effect=answer_after_limits), patch.object(
+    brain.time, "sleep", side_effect=recorded_sleeps.append
+):
+    result, used_model, tokens_used = brain.ask_ai("p")
+record("a limited key gets an answer on the third try", result, [{"hook": "h"}])
+record("it waited 20 then 40 seconds", recorded_sleeps, [20.0, 40.0])
 
-sleeps.clear()
-tried = []
+recorded_sleeps.clear()
+attempted_models = []
 
 
-def daily_then_ok(model, prompt, schema, timeout=None, *a, **k):
-    tried.append(model)
+def daily_limit_then_success(model, prompt, schema, timeout=None, *args, **kwargs):
+    attempted_models.append(model)
     if model == "m1":
-        raise failure(429, long_body)
+        raise raised_failure(429, daily_body)
     return [{"hook": "h"}], 1, 1
 
 
-with patch.object(config, "ai_ready", return_value=True), patch.object(ai, "models", return_value=["m1", "m2"]), \
-        patch.object(ai, "call", side_effect=daily_then_ok), patch.object(brain.time, "sleep", side_effect=sleeps.append):
-    out, model, used = brain.ask_ai("p")
-check("a model out of its daily limit goes straight to the next one", (tried, model, sleeps), (["m1", "m2"], "m2", []))
+with patch.object(config, "ai_ready", return_value=True), patch.object(
+    ai, "models", return_value=["m1", "m2"]
+), patch.object(ai, "call", side_effect=daily_limit_then_success), patch.object(
+    brain.time, "sleep", side_effect=recorded_sleeps.append
+):
+    result, used_model, tokens_used = brain.ask_ai("p")
+record(
+    "a model out of its daily limit goes straight to the next one",
+    (attempted_models, used_model, recorded_sleeps),
+    (["m1", "m2"], "m2", []),
+)
 
-print("ALL PASSED" if not fails else f"{len(fails)} FAILED")
-sys.exit(1 if fails else 0)
+print("ALL PASSED" if not failures else f"{len(failures)} FAILED")
+sys.exit(1 if failures else 0)

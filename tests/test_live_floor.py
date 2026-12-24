@@ -1,47 +1,75 @@
-"""A clip forced every so often stays exactly as each person set it (each AI check is paid with their own key, so
-nothing turns extra checks on by itself), and a clip cut by hand is never left without a title."""
+"""Two promises about live clipping.
+
+The forced-clip interval stays exactly as each person chose it: because
+every extra AI check spends that person's own key, saving a creator must
+never switch extra checks on by itself. Separately, a clip cut by hand
+always ends up with a title and a hook, even when the AI gives nothing
+usable back.
+"""
 import os
 import sys
 
 sys.path.insert(0, os.getcwd())
-from studio import brain, creators   # noqa: E402
+from studio import brain, creators  # noqa: E402
 
-fails = []
-
-
-def check(name, ok, extra=""):
-    print(("PASS " if ok else "FAIL ") + name + (f"   {extra}" if extra else ""))
-    if not ok:
-        fails.append(name)
+failures = []
 
 
-old = creators._fix({**creators.DEFAULTS, "must_clip_min": 0})          # saved before: Off only because it was the default
-old.pop("must_clip_v", None)
-old["must_clip_min"] = 0
-check("a creator saved before keeps what they had: no extra AI checks turned on", creators._fix(old)["must_clip_min"] == 0)
-check("choosing Off afterwards is kept", creators._fix({**old, "must_clip_min": 0})["must_clip_min"] == 0)
-check("a creator who chose 1 hour keeps it", creators._fix({**creators.DEFAULTS, "must_clip_min": 60})["must_clip_min"] == 60)
-check("new creators start with it Off", creators.DEFAULTS["must_clip_min"] == 0)
-check("a creator who chose 15 minutes keeps it", creators._fix({**old, "must_clip_min": 15})["must_clip_min"] == 15)
-new_off = creators._fix({**creators.DEFAULTS, "must_clip_v": 1, "must_clip_min": 0})
-check("a new creator made with Off stays Off", new_off["must_clip_min"] == 0)
+def verify(label, condition, detail=""):
+    print(("PASS " if condition else "FAIL ") + label + (f"   {detail}" if detail else ""))
+    if not condition:
+        failures.append(label)
 
 
-def no_answer(*_a, **_k):
+def interval_after_fixing(saved):
+    return creators._fix(saved)["must_clip_min"]
+
+
+# A record saved before the version marker existed, with the interval off.
+legacy = creators._fix({**creators.DEFAULTS, "must_clip_min": 0})
+legacy.pop("must_clip_v", None)
+legacy["must_clip_min"] = 0
+
+verify(
+    "a creator saved before keeps what they had: no extra AI checks turned on",
+    interval_after_fixing(legacy) == 0,
+)
+verify("choosing Off afterwards is kept", interval_after_fixing({**legacy, "must_clip_min": 0}) == 0)
+verify(
+    "a creator who chose 1 hour keeps it",
+    interval_after_fixing({**creators.DEFAULTS, "must_clip_min": 60}) == 60,
+)
+verify("new creators start with it Off", creators.DEFAULTS["must_clip_min"] == 0)
+verify("a creator who chose 15 minutes keeps it", interval_after_fixing({**legacy, "must_clip_min": 15}) == 15)
+
+fresh_off = creators._fix({**creators.DEFAULTS, "must_clip_v": 1, "must_clip_min": 0})
+verify("a new creator made with Off stays Off", fresh_off["must_clip_min"] == 0)
+
+
+def empty_reply(*_args, **_kwargs):
     return [], "m", {}
 
 
-def broken(*_a, **_k):
+def failing_reply(*_args, **_kwargs):
     raise RuntimeError("AI unavailable")
 
 
-said = "[12] dude that was the craziest getaway I have ever seen in my life"
-for name, fake in (("the AI returns nothing", no_answer), ("the AI fails", broken)):
-    brain.ask_ai = fake
-    d = brain.describe(said, title="xQc live")
-    check(f"a hand clip still gets a title when {name}", bool(d["title"]) and bool(d["hook"]) and "[" not in d["title"], d["title"])
-d = brain.describe("hi", title="xQc live")
-check("a hand clip with almost no words is named after the stream", d["title"] == "hi…" or d["title"] == "xQc live", d["title"])
+transcript = "[12] dude that was the craziest getaway I have ever seen in my life"
+for situation, stand_in in (("the AI returns nothing", empty_reply), ("the AI fails", failing_reply)):
+    brain.ask_ai = stand_in
+    described = brain.describe(transcript, title="xQc live")
+    verify(
+        f"a hand clip still gets a title when {situation}",
+        bool(described["title"]) and bool(described["hook"]) and "[" not in described["title"],
+        described["title"],
+    )
 
-print("ALL PASSED" if not fails else f"{len(fails)} FAILED")
-sys.exit(1 if fails else 0)
+short = brain.describe("hi", title="xQc live")
+verify(
+    "a hand clip with almost no words is named after the stream",
+    short["title"] == "hi…" or short["title"] == "xQc live",
+    short["title"],
+)
+
+print("ALL PASSED" if not failures else f"{len(failures)} FAILED")
+sys.exit(1 if failures else 0)

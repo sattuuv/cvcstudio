@@ -1,66 +1,152 @@
-"""Clips ready sooner: when processors stand idle, a clip is drawn in pieces at once and joined. The joined clip is
-the same as one drawn in one go: as long, the same number of frames, the same picture at the joins, captions and
-heading on the clip's own clock. A failed piece falls back to one go. Real ffmpeg on a made-up video; no AI."""
-import os, subprocess, sys, tempfile
+"""Rendering one clip in parallel pieces when processors are idle.
+
+A clip drawn in pieces and joined must match the same clip drawn in a
+single pass: equal duration and frame count, matching pictures at the
+joins (where captions and the heading sit on the clip's own clock), and
+sound intact. If a piece fails, rendering falls back to a single pass and
+leaves no partial files. Real ffmpeg on synthetic media; no AI involved.
+"""
+import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
-os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-pieces-"); os.environ["DATABASE_URL"] = ""
+
+os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-pieces-")
+os.environ["DATABASE_URL"] = ""
 sys.path.insert(0, ".")
-from studio import media, render, templates   # noqa: E402
-fails = []
+
+from studio import media, render, templates  # noqa: E402
+
+failures = []
 
 
-def check(n, ok, x=""):
-    print(("PASS " if ok else "FAIL ") + n + (f"  {x}" if x and not ok else "")); ok or fails.append(n)
+def record(label, condition, detail=""):
+    suffix = f"  {detail}" if detail and not condition else ""
+    print(("PASS " if condition else "FAIL ") + label + suffix)
+    if not condition:
+        failures.append(label)
 
 
-src = Path(tempfile.mkdtemp(prefix="pc-pieces-src-")) / "s.mp4"
-subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i",
-                "sine=frequency=440", "-t", "16", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(src)], check=True)
-words = [{"w": w, "s": 1.0 + i * 0.4, "e": 1.3 + i * 0.4} for i, w in enumerate(("no way he actually did that " * 4).split())]
-look = templates.pick(None)[1]
-clip = {"start": 2.0, "end": 14.0, "hook": "A heading for this test 😂", "look": look, "captions": True}
-out = Path(tempfile.mkdtemp(prefix="pc-pieces-out-"))
-render._qsv_ok = False                # the encoder every piece can share
+# Sixteen seconds of synthetic picture and tone to cut a 12-second clip from.
+source = Path(tempfile.mkdtemp(prefix="pc-pieces-src-")) / "s.mp4"
+subprocess.run(
+    [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+        "-f", "lavfi", "-i", "sine=frequency=440",
+        "-t", "16",
+        "-c:v", "libx264", "-preset", "ultrafast",
+        "-c:a", "aac", str(source),
+    ],
+    check=True,
+)
+caption_words = [
+    {"w": word, "s": 1.0 + index * 0.4, "e": 1.3 + index * 0.4}
+    for index, word in enumerate(("no way he actually did that " * 4).split())
+]
+clip_spec = {
+    "start": 2.0,
+    "end": 14.0,
+    "hook": "A heading for this test 😂",
+    "look": templates.pick(None)[1],
+    "captions": True,
+}
+output_folder = Path(tempfile.mkdtemp(prefix="pc-pieces-out-"))
+render._qsv_ok = False  # force the encoder that every piece can share
 
-used = []
-real = render._pieces
-render._pieces = lambda *a, **k: (used.append(a[7]), real(*a, **k))[1]
+# Wrap the piece renderer so the test can see how many pieces were asked for.
+piece_counts = []
+real_pieces = render._pieces
+
+
+def counting_pieces(*args, **kwargs):
+    piece_counts.append(args[7])
+    return real_pieces(*args, **kwargs)
+
+
+render._pieces = counting_pieces
+
 render.spare_pieces = lambda: 1
-one = render.render_clip(src, out, "one", dict(clip), words, 640, 360)
-check("a busy computer draws a clip in one go", not used)
+single = render.render_clip(source, output_folder, "one", dict(clip_spec), caption_words, 640, 360)
+record("a busy computer draws a clip in one go", not piece_counts)
+
 render.spare_pieces = lambda: 3
-three = render.render_clip(src, out, "three", dict(clip), words, 640, 360)
-check("idle processors: it is drawn in 3 pieces", used == [3], used)
+joined = render.render_clip(source, output_folder, "three", dict(clip_spec), caption_words, 640, 360)
+record("idle processors: it is drawn in 3 pieces", piece_counts == [3], piece_counts)
 
 
-def frames(f):
-    r = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames",
-                        "-of", "csv=p=0", str(f)], capture_output=True, text=True)
-    return int(r.stdout.strip() or 0)
+def count_frames(path):
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-count_frames",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=nb_read_frames",
+            "-of", "csv=p=0", str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return int(probe.stdout.strip() or 0)
 
 
-a, b = out / one["file"], out / three["file"]
-check("...as long as the one drawn in one go", abs(media.probe(a)["duration"] - media.probe(b)["duration"]) < 0.1,
-      (media.probe(a)["duration"], media.probe(b)["duration"]))
-check("...with the same number of frames", frames(a) == frames(b), (frames(a), frames(b)))
-check("...and its sound", media.probe(b).get("has_audio", True))
+single_path = output_folder / single["file"]
+joined_path = output_folder / joined["file"]
+single_duration = media.probe(single_path)["duration"]
+joined_duration = media.probe(joined_path)["duration"]
+record(
+    "...as long as the one drawn in one go",
+    abs(single_duration - joined_duration) < 0.1,
+    (single_duration, joined_duration),
+)
+record(
+    "...with the same number of frames",
+    count_frames(single_path) == count_frames(joined_path),
+    (count_frames(single_path), count_frames(joined_path)),
+)
+record("...and its sound", media.probe(joined_path).get("has_audio", True))
 
 
-def psnr(t):
-    r = subprocess.run(["ffmpeg", "-v", "info", "-ss", f"{t:.3f}", "-i", str(a), "-ss", f"{t:.3f}", "-i", str(b), "-frames:v", "1",
-                        "-lavfi", "psnr", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    m = [x for x in r.stderr.split() if x.startswith("average:")]
-    v = m[-1].split(":")[1] if m else "0"
-    return 99.0 if v == "inf" else float(v)
+def picture_similarity(at_seconds):
+    """PSNR between the two renders at one instant; 99 stands in for identical."""
+    comparison = subprocess.run(
+        [
+            "ffmpeg", "-v", "info",
+            "-ss", f"{at_seconds:.3f}", "-i", str(single_path),
+            "-ss", f"{at_seconds:.3f}", "-i", str(joined_path),
+            "-frames:v", "1", "-lavfi", "psnr", "-f", "null", "-",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    averages = [token for token in comparison.stderr.split() if token.startswith("average:")]
+    value = averages[-1].split(":")[1] if averages else "0"
+    return 99.0 if value == "inf" else float(value)
 
 
-looks = [psnr(t) for t in (0.5, 3.95, 4.05, 7.95, 8.05, 11.0)]      # around both joins, captions and heading on screen
-check("...the same picture throughout, at the joins too", min(looks) > 30, looks)
+# Sample either side of both joins, plus the middle and the ends.
+similarities = [picture_similarity(moment) for moment in (0.5, 3.95, 4.05, 7.95, 8.05, 11.0)]
+record(
+    "...the same picture throughout, at the joins too",
+    min(similarities) > 30,
+    similarities,
+)
 
-render._pieces = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("a piece failed"))
-again = render.render_clip(src, out, "again", dict(clip), words, 640, 360)
-check("a failed piece: drawn in one go instead", (out / again["file"]).is_file() and frames(out / again["file"]) == frames(a))
-check("...and no pieces are left behind", not list(out.glob("*.p*.mp4")))
 
-print("\nALL PASS" if not fails else f"\n{len(fails)} FAILED: {fails}")
-sys.exit(1 if fails else 0)
+def broken_pieces(*args, **kwargs):
+    raise RuntimeError("a piece failed")
+
+
+render._pieces = broken_pieces
+fallback = render.render_clip(source, output_folder, "again", dict(clip_spec), caption_words, 640, 360)
+record(
+    "a failed piece: drawn in one go instead",
+    (output_folder / fallback["file"]).is_file()
+    and count_frames(output_folder / fallback["file"]) == count_frames(single_path),
+)
+record("...and no pieces are left behind", not list(output_folder.glob("*.p*.mp4")))
+
+print("\nALL PASS" if not failures else f"\n{len(failures)} FAILED: {failures}")
+sys.exit(1 if failures else 0)
