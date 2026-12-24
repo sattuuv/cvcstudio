@@ -1,15 +1,25 @@
-# HTTPS certificates are fetched automatically for the domain.
+# ClipVault Studio behind Caddy, with certificates handled by Caddy itself.
+#
+# Two body limits, on purpose: ordinary requests stay tiny, while the upload
+# route is the one place a whole video may arrive. If an upload ever answers
+# 413, this file (not the app) is the first place to look \u2014 the smaller of
+# the proxy limit and the app limit is the one that wins.
 {$CLIPVAULT_STUDIO_DOMAIN} {
 	encode zstd gzip
-	@upload path /api/upload /api/upload/*
-	request_body @upload {
+
+	@video_upload path /api/upload /api/upload/*
+	request_body @video_upload {
 		max_size 2200MB
 	}
-	@small not path /api/upload /api/upload/*
-	request_body @small {
+
+	@everything_else not path /api/upload /api/upload/*
+	request_body @everything_else {
 		max_size 1MB
 	}
-	# while the app restarts (a deploy, a settings change), requests wait for it instead of failing
+
+	# Deploys and settings changes restart the app for a few seconds.
+	# Hold incoming requests and retry them instead of handing the visitor
+	# a gateway error for that short window.
 	reverse_proxy app:8765 {
 		lb_try_duration 45s
 		lb_try_interval 250ms
