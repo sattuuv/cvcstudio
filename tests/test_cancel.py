@@ -1,47 +1,91 @@
-"""Cancelling a video while it is being made: it stops at its next step, finished clips stay, live recordings are
-not cancelled this way (they have Stop)."""
-import os, sys, tempfile
+"""Stopping a video part-way through making it.
+
+A running video job should halt at its next pipeline step, keep any clip
+that already finished, and refuse a second cancellation. Live recordings
+use their own Stop control, so cancelling one this way must be refused.
+"""
+import os
+import sys
+import tempfile
+
 os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-cancel-")
 os.environ.update(DATABASE_URL="", CLIPVAULT_STUDIO_VERIFY_EMAIL="0")
 sys.path.insert(0, ".")
-from studio import auth, ctx, db, jobs   # noqa: E402
+
+from studio import auth, ctx, db, jobs  # noqa: E402
+
 db.init()
-fails = []
+failures = []
 
 
-def check(n, got, want=True):
-    ok = want(got) if callable(want) else got == want
-    print(("PASS " if ok else "FAIL ") + n + ("" if ok else f"   got {got!r}")); ok or fails.append(n)
+def verify(label, actual, expected):
+    matched = actual == expected
+    suffix = "" if matched else f"   got {actual!r}"
+    print(("PASS " if matched else "FAIL ") + label + suffix)
+    if not matched:
+        failures.append(label)
 
 
-u, _ = auth._create("cancel@example.com", "C", password_hash="x")
-with ctx.as_user(u.id):
-    j = jobs.create({"type": "url", "url": "https://www.youtube.com/watch?v=abcdefghijk", "name": "x"}, {}, enqueue=False)
-    j["status"] = "running"
-    j["clips"] = [{"id": "c1", "status": "done"}, {"id": "c2", "status": "rendering"}, {"id": "c3", "status": "queued"}]
-    jobs.cancel(j)
-    check("a video being made can be cancelled: it says so", (j["status"], j["error"], j["stage"]), ("error", jobs.CANCELLED, "Cancelled"))
-    check("finished clips stay; the rest are dropped", [c["status"] for c in j["clips"]], ["done", "dropped", "dropped"])
+def outcome_of(action, refused_word, allowed_word):
+    """Run an action and report, in words, whether it was allowed."""
     try:
-        jobs._set(j, stage="Transcribing", progress=0.5)
-        got = "kept going"
+        action()
+    except ValueError:
+        return refused_word
+    return allowed_word
+
+
+account, _ = auth._create("cancel@example.com", "C", password_hash="x")
+
+with ctx.as_user(account.id):
+    video = jobs.create(
+        {"type": "url", "url": "https://www.youtube.com/watch?v=abcdefghijk", "name": "x"},
+        {},
+        enqueue=False,
+    )
+    video["status"] = "running"
+    video["clips"] = [
+        {"id": "c1", "status": "done"},
+        {"id": "c2", "status": "rendering"},
+        {"id": "c3", "status": "queued"},
+    ]
+
+    jobs.cancel(video)
+    verify(
+        "a video being made can be cancelled: it says so",
+        (video["status"], video["error"], video["stage"]),
+        ("error", jobs.CANCELLED, "Cancelled"),
+    )
+    verify(
+        "finished clips stay; the rest are dropped",
+        [clip["status"] for clip in video["clips"]],
+        ["done", "dropped", "dropped"],
+    )
+
+    # The next pipeline step is where the cancellation takes effect.
+    try:
+        jobs._set(video, stage="Transcribing", progress=0.5)
+        step_result = "kept going"
     except jobs.Cancelled:
-        got = "stopped"
-    check("its work stops at the next step", got, "stopped")
-    try:
-        jobs.cancel(j)
-        got = "cancelled again"
-    except ValueError:
-        got = "refused"
-    check("a video that is no longer being made can't be cancelled", got, "refused")
-    live = jobs.create({"type": "url", "url": "https://www.twitch.tv/x", "name": "x"}, {}, enqueue=False, kind="live")
-    live["status"] = "running"
-    try:
-        jobs.cancel(live)
-        got = "cancelled"
-    except ValueError:
-        got = "refused"
-    check("a live recording is stopped with Stop, not cancelled", got, "refused")
+        step_result = "stopped"
+    verify("its work stops at the next step", step_result, "stopped")
 
-print("ALL PASSED" if not fails else f"{len(fails)} FAILED: {fails}")
-sys.exit(1 if fails else 0)
+    second_attempt = outcome_of(
+        lambda: jobs.cancel(video), refused_word="refused", allowed_word="cancelled again"
+    )
+    verify("a video that is no longer being made can't be cancelled", second_attempt, "refused")
+
+    recording = jobs.create(
+        {"type": "url", "url": "https://www.twitch.tv/x", "name": "x"},
+        {},
+        enqueue=False,
+        kind="live",
+    )
+    recording["status"] = "running"
+    live_attempt = outcome_of(
+        lambda: jobs.cancel(recording), refused_word="refused", allowed_word="cancelled"
+    )
+    verify("a live recording is stopped with Stop, not cancelled", live_attempt, "refused")
+
+print("ALL PASSED" if not failures else f"{len(failures)} FAILED: {failures}")
+sys.exit(1 if failures else 0)

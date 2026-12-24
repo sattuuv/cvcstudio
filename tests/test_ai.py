@@ -1,275 +1,336 @@
-"""The AI layer, with the network replaced: every kind of service is asked correctly and its answer is read
-correctly. Nothing leaves this machine and no key is needed."""
+"""The AI provider layer with the network stubbed out.
+
+Each provider family (Gemini, the OpenAI-shaped services, Anthropic, custom
+endpoints and Ollama) must be asked in its own dialect and have its answer
+and token counts read back correctly, including retries when a model
+refuses an optional setting. Also covered: model discovery, error wording,
+empty answers, per-user usage accounting and Ollama's local slots.
+"""
 import json
 import os
 import sys
 import tempfile
-
 os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-ai-")
 os.environ["DATABASE_URL"] = ""
-os.environ.update(CLIPVAULT_STUDIO_AI_PROVIDER="gemini", CLIPVAULT_STUDIO_AI_MODELS="model-a, model-b", CLIPVAULT_STUDIO_AI_KEY="test-key-123456", CLIPVAULT_STUDIO_AI_BASE_URL="")
+os.environ.update(CLIPVAULT_STUDIO_AI_PROVIDER="gemini",
+    CLIPVAULT_STUDIO_AI_MODELS="model-a, model-b", CLIPVAULT_STUDIO_AI_KEY="test-key-123456",
+    CLIPVAULT_STUDIO_AI_BASE_URL="")
 sys.path.insert(0, ".")
-from studio import ai, auth, brain, config, ctx, db, usage  # noqa: E402
-
+from studio import ai, auth, brain, config, ctx, db, usage
 db.init()
-fails = []
+problems = []
+
+def verify(label, condition, detail=""):
+    status = "PASS " if condition else "FAIL "
+    suffix = f"  {detail}" if detail and not condition else ""
+    print(status + label + suffix)
+    if not condition:
+        problems.append(label)
 
 
-def check(name, ok, extra=""):
-    print(("PASS " if ok else "FAIL ") + name + (f"  {extra}" if extra and not ok else ""))
-    ok or fails.append(name)
+class StubReply:
 
-
-class Reply:
     def __init__(self, status, data):
-        self.status_code, self._data, self.text = status, data, json.dumps(data)
+        self.status_code, self._data, self.text = (status, data, json.dumps(data))
 
     def json(self):
         return self._data
 
 
-CLIP = {"start": 1, "end": 20, "score": 80, "hook": "WOW", "title": "t", "description": "d", "hashtags": ["a"], "reason": "r"}
-seen = []
+CLIP_ANSWER = {"start": 1, "end": 20, "score": 80, "hook": "WOW", "title": "t", "description": "d",
+    "hashtags": ["a"], "reason": "r"}
+requests_seen = []
 
-
-def fake_post(url, json=None, headers=None, timeout=None, **_k):  # noqa: A002
-    seen.append((url, json, headers or {}))
+def stub_post(url, json=None, headers=None, timeout=None, **_k):
+    requests_seen.append((url, json, headers or {}))
     if url.endswith(":generateContent"):
-        return Reply(200, {"candidates": [{"content": {"parts": [{"text": globals()["json_text"]([CLIP])}]}}],
-                           "usageMetadata": {"promptTokenCount": 100, "totalTokenCount": 130}})
+        return StubReply(200,
+            {"candidates": [{"content": {"parts": [{"text": globals()["json_text"]([
+            CLIP_ANSWER])}]}}], "usageMetadata": {"promptTokenCount": 100, "totalTokenCount": 130}})
     if url.endswith("/chat/completions"):
-        if "temperature" in json:                      # a model that refuses an extra setting: asked again without it
-            return Reply(400, {"error": {"message": "temperature is not supported"}})
-        return Reply(200, {"choices": [{"message": {"content": "```json\n" + globals()["json_text"]({"items": [CLIP]}) + "\n```"}}],
-                           "usage": {"prompt_tokens": 90, "completion_tokens": 20}})
+        if "temperature" in json:
+            return StubReply(400, {"error": {"message": "temperature is not supported"}})
+        return StubReply(200,
+            {"choices": [{"message": {"content": '```json\n' + globals()["json_text"]({"items": [
+            CLIP_ANSWER]}) + '\n```'}}], "usage": {"prompt_tokens": 90, "completion_tokens": 20}})
     if url.endswith("/messages"):
-        if "temperature" in json:                      # newer Claude models refuse it: asked again without it
-            return Reply(400, {"type": "error", "error": {"message": "`temperature` is deprecated for this model."}})
-        return Reply(200, {"content": [{"type": "text", "text": "Here you go: " + globals()["json_text"]({"items": [CLIP]})}],
-                           "usage": {"input_tokens": 70, "output_tokens": 10}})
-    return Reply(404, {})
-
+        if "temperature" in json:
+            return StubReply(400, {"type": "error",
+                "error": {"message": "`temperature` is deprecated for this model."}})
+        return StubReply(200, {"content": [{"type": "text",
+            "text": "Here you go: " + globals()["json_text"]({"items": [CLIP_ANSWER]})}],
+            "usage": {"input_tokens": 70, "output_tokens": 10}})
+    return StubReply(404, {})
 
 def json_text(x):
     return json.dumps(x)
 
 
-ai.httpx.post = fake_post
+ai.httpx.post = stub_post
+
+def select_provider(provider, base=""):
+    config.AI_PROVIDER, config.AI_BASE_URL = (provider, base)
+    requests_seen.clear()
 
 
-def use(provider, base=""):
-    config.AI_PROVIDER, config.AI_BASE_URL = provider, base
-    seen.clear()
+select_provider("gemini")
+answer, input_tokens, output_tokens = ai.call("model-a", "hello", brain.SCHEMA)
 
+# Gemini first, then every OpenAI-shaped provider in turn.
+verify("gemini: answer and tokens", answer == [CLIP_ANSWER] and (input_tokens,
+    output_tokens) == (100, 30), str((answer, input_tokens, output_tokens)))
+verify("gemini: key in the header, schema passed as is",
+    requests_seen[0][2].get("x-goog-api-key") == "test-key-123456" and
+    requests_seen[0][1]["generationConfig"]["responseSchema"] is brain.SCHEMA and
+    requests_seen[0][0].endswith("/model-a:generateContent"))
+for name, host_name in (("openai", "api.openai.com"), ("xai", "api.x.ai"), ("grok", "api.x.ai"),
+    ("groq", "api.groq.com"), ("openrouter", "openrouter.ai")):
+    select_provider(name)
+    answer, input_tokens, output_tokens = ai.call("model-a", "hello", brain.SCHEMA)
+    verify(f'{name}: answer unwrapped from a code fence, tokens read', answer == [CLIP_ANSWER] and
+        (input_tokens, output_tokens) == (90, 20), str((answer, input_tokens, output_tokens)))
+    verify(f'{name}: right address, key as a bearer token', host_name in requests_seen[0][0] and
+        requests_seen[0][2].get("Authorization") == "Bearer test-key-123456")
+verify("a refused extra setting is dropped and asked again", len(requests_seen) == 2 and
+    "temperature" not in requests_seen[1][1])
+verify("the schema is told in the prompt for chat models",
+    '"type": "array"' in requests_seen[1][1]["messages"][0]["content"])
+select_provider("anthropic")
+answer, input_tokens, output_tokens = ai.call("model-a", "hello", brain.SCHEMA)
 
-use("gemini")
-out, sent, wrote = ai.call("model-a", "hello", brain.SCHEMA)
-check("gemini: answer and tokens", out == [CLIP] and (sent, wrote) == (100, 30), str((out, sent, wrote)))
-check("gemini: key in the header, schema passed as is", seen[0][2].get("x-goog-api-key") == "test-key-123456"
-      and seen[0][1]["generationConfig"]["responseSchema"] is brain.SCHEMA and seen[0][0].endswith("/model-a:generateContent"))
+# Anthropic's own dialect and its refused-temperature retry.
+verify("anthropic: answer found inside a sentence, tokens read", answer == [CLIP_ANSWER] and
+    (input_tokens, output_tokens) == (70, 10), str((answer, input_tokens, output_tokens)))
+verify("anthropic: key and version headers",
+    requests_seen[0][2].get("x-api-key") == "test-key-123456" and
+    "anthropic-version" in requests_seen[0][2])
+verify("anthropic: a refused temperature is dropped and asked again", len(requests_seen) == 2 and
+    "temperature" in requests_seen[0][1] and ("temperature" not in requests_seen[1][1]))
+select_provider("custom", "http://127.0.0.1:1234/v1")
+answer, _s, _w = ai.call("model-a", "hello", brain.SCHEMA)
 
-for name, host in (("openai", "api.openai.com"), ("xai", "api.x.ai"), ("grok", "api.x.ai"), ("groq", "api.groq.com"), ("openrouter", "openrouter.ai")):
-    use(name)
-    out, sent, wrote = ai.call("model-a", "hello", brain.SCHEMA)
-    check(f"{name}: answer unwrapped from a code fence, tokens read", out == [CLIP] and (sent, wrote) == (90, 20), str((out, sent, wrote)))
-    check(f"{name}: right address, key as a bearer token", host in seen[0][0] and seen[0][2].get("Authorization") == "Bearer test-key-123456")
-check("a refused extra setting is dropped and asked again", len(seen) == 2 and "temperature" not in seen[1][1])
-check("the schema is told in the prompt for chat models", '"type": "array"' in seen[1][1]["messages"][0]["content"])
-
-use("anthropic")
-out, sent, wrote = ai.call("model-a", "hello", brain.SCHEMA)
-check("anthropic: answer found inside a sentence, tokens read", out == [CLIP] and (sent, wrote) == (70, 10), str((out, sent, wrote)))
-check("anthropic: key and version headers", seen[0][2].get("x-api-key") == "test-key-123456" and "anthropic-version" in seen[0][2])
-check("anthropic: a refused temperature is dropped and asked again",
-      len(seen) == 2 and "temperature" in seen[0][1] and "temperature" not in seen[1][1])
-
-use("custom", "http://127.0.0.1:1234/v1")
-out, _s, _w = ai.call("model-a", "hello", brain.SCHEMA)
-check("custom: uses the address from settings", seen[0][0] == "http://127.0.0.1:1234/v1/chat/completions" and out == [CLIP])
-
-use("custom")
-check("custom without an address is not ready", not ai.ready())
-use("nonsense")
-check("an unknown provider is not ready", not ai.ready())
-use("ollama")
+# Custom endpoints, unknown providers and keyless Ollama.
+verify("custom: uses the address from settings",
+    requests_seen[0][0] == "http://127.0.0.1:1234/v1/chat/completions" and answer == [CLIP_ANSWER])
+select_provider("custom")
+verify("custom without an address is not ready", not ai.ready())
+select_provider("nonsense")
+verify("an unknown provider is not ready", not ai.ready())
+select_provider("ollama")
 os.environ["CLIPVAULT_STUDIO_AI_KEY"] = ""
 config._kept.clear()
-check("ollama needs no key", ai.ready() and ai.label().startswith("Ollama"))
-out, _s, _w = ai.call("model-a", "hello", brain.SCHEMA)
-check("ollama: no key header is sent", "Authorization" not in seen[0][2] and out == [CLIP])
-use("gemini")
-check("gemini without a key is not ready", not ai.ready())
+verify("ollama needs no key", ai.ready() and ai.label().startswith("Ollama"))
+answer, _s, _w = ai.call("model-a", "hello", brain.SCHEMA)
+verify("ollama: no key header is sent", "Authorization" not in requests_seen[0][2] and
+    answer == [CLIP_ANSWER])
+select_provider("gemini")
+verify("gemini without a key is not ready", not ai.ready())
 os.environ["CLIPVAULT_STUDIO_AI_KEY"] = "test-key-123456"
 config._kept.clear()
-
-# ---- the whole path: a call is made for a user and shows up in their usage, and only theirs
-u1, _ = auth._create("ai-one@example.com", "One", password_hash="x")
-u2, _ = auth._create("ai-two@example.com", "Two", password_hash="x")
-words = [{"w": f"word{i}", "s": i * 0.5, "e": i * 0.5 + 0.4} for i in range(120)]
-with ctx.as_user(u1.id):
+first_user, _ = auth._create("ai-one@example.com", "One", password_hash="x")
+second_user, _ = auth._create("ai-two@example.com", "Two", password_hash="x")
+transcript_words = [{"w": f'word{index}', "s": index * 0.5,
+    "e": index * 0.5 + 0.4} for index in range(120)]
+with ctx.as_user(first_user.id):
     usage.set_context(None, "A test video")
     import numpy as np
-    clips, info = brain.find_clips(words, np.zeros(60), 60.0, title="T", uploader="U")
-    check("clips come back through the whole path", len(clips) == 1 and clips[0]["hook"] == "Wow" and info["model"] == "model-a", str((clips, info)))
-    s = usage.summary({})
-    check("the call is in this user's usage", s["calls_total"] == 1 and s["tokens_total"] == 130 and s["recent"][0]["where"] == "A test video", str(s))
-    check("usage says which AI is set", s["ready"] and s["provider"] == "Gemini" and s["model"] == "model-a")
-with ctx.as_user(u2.id):
-    check("another user sees none of it", usage.summary({})["calls_total"] == 0)
-
-# ---- Gemini: Find models -> Save and test with a discovered model
-GEM = "https://generativelanguage.googleapis.com/v1beta/models"
-LISTING = {"models": [
-    {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent", "countTokens"]},
+    found_clips, find_info = brain.find_clips(transcript_words, np.zeros(60), 60.0, title="T",
+        uploader="U")
+    # End to end: a call lands in the caller's usage and nobody else's.
+    verify("clips come back through the whole path", len(found_clips) == 1 and
+        found_clips[0]["hook"] == "Wow" and (find_info["model"] == "model-a"), str((found_clips,
+        find_info)))
+    usage_summary = usage.summary({})
+    verify("the call is in this user's usage", usage_summary["calls_total"] == 1 and
+        usage_summary["tokens_total"] == 130 and
+        (usage_summary["recent"][0]["where"] == "A test video"), str(usage_summary))
+    verify("usage says which AI is set", usage_summary["ready"] and
+        usage_summary["provider"] == "Gemini" and (usage_summary["model"] == "model-a"))
+with ctx.as_user(second_user.id):
+    verify("another user sees none of it", usage.summary({})["calls_total"] == 0)
+GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+MODEL_LISTING = {"models": [{"name": "models/gemini-2.5-flash",
+    "supportedGenerationMethods": ["generateContent", "countTokens"]},
     {"name": "models/gemma-3-27b-it", "supportedGenerationMethods": ["generateContent"]},
-    {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
-    {"name": "models/gemini-2.5-flash-image-preview", "supportedGenerationMethods": ["generateContent"]},
-    {"name": "models/aqa", "supportedGenerationMethods": ["generateContent"]},
-    {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
-    {"name": "models/imagen-4.0-generate-001", "supportedGenerationMethods": ["predict"]}]}
-use("gemini")
-real_get, real_post_fn = ai.httpx.get, ai.httpx.post
-ai.httpx.get = lambda url, **k: Reply(200, LISTING)
-found = ai.list_models("gemini", with_key="test-key-123456")
-check("gemini discovery lists only text generation models, bare ids",
-      found == ["gemini-2.5-flash", "gemma-3-27b-it"], str(found))
-ai.save("gemini", found[0], "", "test-key-123456")
-seen.clear()
-ai.httpx.post = fake_post
-res = ai.test()
-check("save and test with a discovered gemini model reaches the same /v1beta/models/<id> address",
-      res["ok"] and seen[0][0] == f"{GEM}/gemini-2.5-flash:generateContent", str((res, seen[:1])))
+    {"name": "models/gemini-2.5-flash-preview-tts",
+    "supportedGenerationMethods": ["generateContent"]},
+    {"name": "models/gemini-2.5-flash-image-preview",
+    "supportedGenerationMethods": ["generateContent"]}, {"name": "models/aqa",
+    "supportedGenerationMethods": ["generateContent"]}, {"name": "models/embedding-001",
+    "supportedGenerationMethods": ["embedContent"]}, {"name": "models/imagen-4.0-generate-001",
+    "supportedGenerationMethods": ["predict"]}]}
+select_provider("gemini")
+saved_get, saved_post = (ai.httpx.get, ai.httpx.post)
+ai.httpx.get = lambda url, **k: StubReply(200, MODEL_LISTING)
+discovered = ai.list_models("gemini", with_key="test-key-123456")
+
+# Discovering Gemini models, then saving and testing one.
+verify("gemini discovery lists only text generation models, bare ids",
+    discovered == ["gemini-2.5-flash", "gemma-3-27b-it"], str(discovered))
+ai.save("gemini", discovered[0], "", "test-key-123456")
+requests_seen.clear()
+ai.httpx.post = stub_post
+test_result = ai.test()
+verify("save and test with a discovered gemini model reaches the same /v1beta/models/<id> address",
+    test_result["ok"] and
+    requests_seen[0][0] == f'{GEMINI_MODELS_URL}/gemini-2.5-flash:generateContent',
+    str((test_result, requests_seen[:1])))
 ai.save("gemini", "models/gemini-2.5-flash", "", None)
-seen.clear()
+requests_seen.clear()
 ai.test()
-check("a models/ prefix is not doubled in the address", seen[0][0] == f"{GEM}/gemini-2.5-flash:generateContent", seen[0][0])
+verify("a models/ prefix is not doubled in the address",
+    requests_seen[0][0] == f'{GEMINI_MODELS_URL}/gemini-2.5-flash:generateContent',
+    requests_seen[0][0])
+gemma_calls = []
 
-# Discovered models that reject responseSchema (e.g. Gemma) fall back to prompt JSON
-schema_calls = []
-def fake_gemma_post(url, json=None, headers=None, timeout=None):
-    schema_calls.append(json)
+def stub_gemma_post(url, json=None, headers=None, timeout=None):
+    gemma_calls.append(json)
     if "generationConfig" in (json or {}):
-        return Reply(400, {"error": {"code": 400, "message": "JSON mode is not enabled for models/gemma-3-27b-it"}})
-    return Reply(200, {"candidates": [{"content": {"parts": [{"text": '{"items": ["ok"]}'}]}}],
-                       "usageMetadata": {"promptTokenCount": 8, "totalTokenCount": 12}})
+        return StubReply(400, {"error": {"code": 400,
+            "message": "JSON mode is not enabled for models/gemma-3-27b-it"}})
+    return StubReply(200, {"candidates": [{"content": {"parts": [{"text": '{"items": ["ok"]}'}]}}],
+        "usageMetadata": {"promptTokenCount": 8, "totalTokenCount": 12}})
+
+
 ai.save("gemini", "gemma-3-27b-it", "", None)
-ai.httpx.post = fake_gemma_post
-gemma_res = ai.test()
-check("discovered gemini model without responseSchema support succeeds via prompt JSON fallback",
-      gemma_res["ok"] and len(schema_calls) == 2, str((gemma_res, len(schema_calls))))
+ai.httpx.post = stub_gemma_post
+gemma_result = ai.test()
 
-def explained(text):
+# Models that reject responseSchema fall back to prompt JSON.
+verify("discovered gemini model without responseSchema support succeeds via prompt JSON fallback",
+    gemma_result["ok"] and len(gemma_calls) == 2, str((gemma_result, len(gemma_calls))))
+
+def explain_error(text):
     return ai.explain(ai.AIError(text))
-check("a real unknown model (404) still names the model",
-      "doesn't know the model" in explained("HTTP 404 models/gemini-old is not found for API version v1beta, or is not supported for generateContent"))
-check("a retired or new-user-restricted model (404) says it is retired rather than unknown",
-      "retired" in explained("HTTP 404 This model models/gemini-2.0-flash is no longer available to new users. Please update your code to use a newer model."))
-check("a 400 'API key not found' is a key problem, not an unknown model",
-      "refused the key" in explained('HTTP 400 {"error": {"code": 400, "message": "API key not found. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}'))
-check("a stray 404 inside another error is not an unknown model",
-      "doesn't know" not in explained('HTTP 400 {"error": {"message": "Invalid JSON payload at contents[404]", "status": "INVALID_ARGUMENT"}}'))
-check("a 400 about the request itself is not called an unknown model",
-      "doesn't know" not in explained('HTTP 400 {"error": {"message": "Invalid value at generation_config.response_schema", "status": "INVALID_ARGUMENT"}}'))
-check("a 404 that is not about a model is not called an unknown model",
-      "doesn't know" not in explained('HTTP 404 {"error": {"message": "Method not allowed for this path"}}'))
-refused_setting = explained('HTTP 400 {"type":"error","error":{"type":"invalid_request_error","message":"`temperature` is deprecated for this model."}}')
-check("a refused request setting is not reported as a retired or unknown model",
-      "retired" not in refused_setting and "doesn't know" not in refused_setting, refused_setting)
-check("quota is still quota", "limit" in explained('HTTP 429 {"error": {"status": "RESOURCE_EXHAUSTED"}}'))
-# ---- see(): an empty answer means "it did not look", not a crash on an index
-EMPTY = {"gemini": {"candidates": []}, "openai": {"choices": []}}
 
 
-def fake_empty_post(url, json=None, headers=None, timeout=None):
+# Error wording: unknown, retired, bad key, quota -- kept apart.
+verify("a real unknown model (404) still names the model",
+    "doesn't know the model" in explain_error(
+    "HTTP 404 models/gemini-old is not found for API version v1beta, or is not supported for generateContent"))
+verify("a retired or new-user-restricted model (404) says it is retired rather than unknown",
+    "retired" in explain_error(
+    "HTTP 404 This model models/gemini-2.0-flash is no longer available to new users. Please update your code to use a newer model."))
+verify("a 400 'API key not found' is a key problem, not an unknown model",
+    "refused the key" in explain_error(
+    'HTTP 400 {"error": {"code": 400, "message": "API key not found. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}'))
+verify("a stray 404 inside another error is not an unknown model",
+    "doesn't know" not in explain_error(
+    'HTTP 400 {"error": {"message": "Invalid JSON payload at contents[404]", "status": "INVALID_ARGUMENT"}}'))
+verify("a 400 about the request itself is not called an unknown model",
+    "doesn't know" not in explain_error(
+    'HTTP 400 {"error": {"message": "Invalid value at generation_config.response_schema", "status": "INVALID_ARGUMENT"}}'))
+verify("a 404 that is not about a model is not called an unknown model",
+    "doesn't know" not in explain_error(
+    'HTTP 404 {"error": {"message": "Method not allowed for this path"}}'))
+setting_message = explain_error(
+    'HTTP 400 {"type":"error","error":{"type":"invalid_request_error","message":"`temperature` is deprecated for this model."}}')
+verify("a refused request setting is not reported as a retired or unknown model",
+    "retired" not in setting_message and "doesn't know" not in setting_message, setting_message)
+verify("quota is still quota",
+    "limit" in explain_error('HTTP 429 {"error": {"status": "RESOURCE_EXHAUSTED"}}'))
+EMPTY_ANSWERS = {"gemini": {"candidates": []}, "openai": {"choices": []}}
+
+def stub_empty_post(url, json=None, headers=None, timeout=None):
     if url.endswith(":generateContent"):
-        return Reply(200, {**EMPTY["gemini"], "usageMetadata": {"promptTokenCount": 5, "totalTokenCount": 5}})
+        return StubReply(200, {**EMPTY_ANSWERS["gemini"], "usageMetadata": {"promptTokenCount": 5,
+            "totalTokenCount": 5}})
     if url.endswith("/chat/completions"):
-        return Reply(200, {**EMPTY["openai"], "usage": {"prompt_tokens": 5, "completion_tokens": 0}})
-    return Reply(404, {})
+        return StubReply(200, {**EMPTY_ANSWERS["openai"], "usage": {"prompt_tokens": 5,
+            "completion_tokens": 0}})
+    return StubReply(404, {})
 
 
-# ---- one picture: an empty answer means "it did not look", still without a crash
-# (main now raises ai.Unreadable from _gemini/_openai for empty answers, so the
-# ai.call checks for those live there; what remains of this PR is see() only.)
 ai.save("gemini", "model-a", "", "test-key-123456")
-ai.httpx.post = fake_empty_post
-EMPTY["gemini"] = {"candidates": []}
-check("see: a gemini answer with no candidates is empty, not a crash", ai.see("look", b"jpeg")[0] == "")
+ai.httpx.post = stub_empty_post
+EMPTY_ANSWERS["gemini"] = {"candidates": []}
+
+# Empty vision answers mean 'did not look', not a crash.
+verify("see: a gemini answer with no candidates is empty, not a crash", ai.see("look",
+    b'jpeg')[0] == "")
 ai.save("groq", "llama-3.3-70b-versatile", "", "test-key-123456")
-EMPTY["openai"] = {"choices": []}
-check("see: an openai answer with no choices is empty, not a crash", ai.see("look", b"jpeg")[0] == "")
-ai.httpx.get, ai.httpx.post = real_get, real_post_fn
+EMPTY_ANSWERS["openai"] = {"choices": []}
+verify("see: an openai answer with no choices is empty, not a crash", ai.see("look",
+    b'jpeg')[0] == "")
+ai.httpx.get, ai.httpx.post = (saved_get, saved_post)
+import subprocess
+import threading
 
-# ---- Ollama's slots: a live call waits for one only while there is time for the answer; ordinary videos never wait
-import subprocess  # noqa: E402
-import threading  # noqa: E402
+def stub_ollama_post(url, json=None, headers=None, timeout=None, **_k):
+    return StubReply(200, {"choices": [{"message": {"content": '{"items": ["ok"]}'}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2}})
 
 
-def ollama_post(url, json=None, headers=None, timeout=None, **_k):  # noqa: A002
-    return Reply(200, {"choices": [{"message": {"content": '{"items": ["ok"]}'}}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}})
-
-
-ai.httpx.post = ollama_post
+ai.httpx.post = stub_ollama_post
 ai.save("ollama", "model-a, model-b", "", None)
-taken = 0
-while ai._local_gate.acquire(blocking=False):      # every slot busy with other streams
-    taken += 1
-check("the slots match the setting", taken == config.LOCAL_AI_SLOTS, str((taken, config.LOCAL_AI_SLOTS)))
+slots_taken = 0
+while ai._local_gate.acquire(blocking=False):
+    slots_taken += 1
 
-done = {}
-t = threading.Thread(target=lambda: done.update(out=ai.call("model-a", "hello", brain.SCHEMA)), daemon=True)
-t.start()
-t.join(3)
-check("an ordinary video (no live timeout) never waits for a slot and is answered", done.get("out", [None])[0] == ["ok"], str(done))
-
-answer_secs, config.LOCAL_AI_ANSWER_SECS = config.LOCAL_AI_ANSWER_SECS, 35
+# Ollama slots: live calls may skip, ordinary videos never wait.
+verify("the slots match the setting", slots_taken == config.LOCAL_AI_SLOTS, str((slots_taken,
+    config.LOCAL_AI_SLOTS)))
+thread_result = {}
+worker_thread = threading.Thread(target=lambda: thread_result.update(out=ai.call("model-a", "hello",
+    brain.SCHEMA)), daemon=True)
+worker_thread.start()
+worker_thread.join(3)
+verify("an ordinary video (no live timeout) never waits for a slot and is answered",
+    thread_result.get("out", [None])[0] == ["ok"], str(thread_result))
+saved_answer_secs, config.LOCAL_AI_ANSWER_SECS = (config.LOCAL_AI_ANSWER_SECS, 35)
 try:
     ai.call("model-a", "hello", brain.SCHEMA, timeout=35.3)
-    busy = None
-except Exception as e:  # noqa: BLE001
-    busy = e
-check("a live call with every slot busy and too little time left is skipped as Busy", isinstance(busy, ai.Busy), repr(busy))
-check("Busy raises no warning on the dashboard", busy is not None and ai.explain(busy) == "")
+    busy_error = None
+except Exception as e:
+    busy_error = e
+verify("a live call with every slot busy and too little time left is skipped as Busy",
+    isinstance(busy_error, ai.Busy), repr(busy_error))
+verify("Busy raises no warning on the dashboard", busy_error is not None and
+    ai.explain(busy_error) == "")
+models_asked = []
+saved_call = ai.call
 
-asked = []
-real_call = ai.call
-
-
-def busy_call(model, *a, **k):
-    asked.append(model)
+def always_busy(model, *a, **k):
+    models_asked.append(model)
     raise ai.Busy("busy")
 
 
-ai.call = busy_call
+ai.call = always_busy
 try:
     brain.ask_ai("hello", purpose="Live: words judge", timeout=40)
-    stopped = None
-except Exception as e:  # noqa: BLE001
-    stopped = e
-ai.call = real_call
-check("ask_ai stops at Busy: one model asked, not every model in turn", asked == ["model-a"] and isinstance(stopped, ai.Busy), str((asked, stopped)))
-config.LOCAL_AI_ANSWER_SECS = answer_secs
-for _ in range(taken):
+    stopped_error = None
+except Exception as e:
+    stopped_error = e
+ai.call = saved_call
+verify("ask_ai stops at Busy: one model asked, not every model in turn",
+    models_asked == ["model-a"] and isinstance(stopped_error, ai.Busy), str((models_asked,
+    stopped_error)))
+config.LOCAL_AI_ANSWER_SECS = saved_answer_secs
+for _ in range(slots_taken):
     ai._local_gate.release()
+verify("a ReadTimeout from a running Ollama says too slow, not couldn't reach",
+    "too slowly" in ai.explain(ai.httpx.ReadTimeout("timed out")))
+ai.httpx.post = saved_post
 
-check("a ReadTimeout from a running Ollama says too slow, not couldn't reach",
-      "too slowly" in ai.explain(ai.httpx.ReadTimeout("timed out")))
-ai.httpx.post = real_post_fn
+def read_settings(**extra):
+    child_env = {k: v for k, v in os.environ.items() if k not in ("CLIPVAULT_STUDIO_LOCAL_AI_SLOTS",
+        "CLIPVAULT_STUDIO_LOCAL_AI_ANSWER_SECS", "OLLAMA_NUM_PARALLEL")}
+    probe_code = "from studio import config; print(config.LOCAL_AI_SLOTS, config.LOCAL_AI_ANSWER_SECS)"
+    return subprocess.run([sys.executable, "-c", probe_code], env={**child_env, **extra},
+        capture_output=True, text=True).stdout.split()
 
 
-def settings(**extra):
-    env = {k: v for k, v in os.environ.items() if k not in ("CLIPVAULT_STUDIO_LOCAL_AI_SLOTS", "CLIPVAULT_STUDIO_LOCAL_AI_ANSWER_SECS", "OLLAMA_NUM_PARALLEL")}
-    code = "from studio import config; print(config.LOCAL_AI_SLOTS, config.LOCAL_AI_ANSWER_SECS)"
-    return subprocess.run([sys.executable, "-c", code], env={**env, **extra}, capture_output=True, text=True).stdout.split()
-
-
-check("slots and answer time default to 4 and 35 s", settings() == ["4", "35.0"], str(settings()))
-check("CLIPVAULT_STUDIO_LOCAL_AI_SLOTS and CLIPVAULT_STUDIO_LOCAL_AI_ANSWER_SECS are read in config",
-      settings(CLIPVAULT_STUDIO_LOCAL_AI_SLOTS="2", CLIPVAULT_STUDIO_LOCAL_AI_ANSWER_SECS="20") == ["2", "20.0"])
-check("OLLAMA_NUM_PARALLEL sizes the slots when ClipVault Studio's own setting is not given", settings(OLLAMA_NUM_PARALLEL="6")[:1] == ["6"])
-
-print("ALL PASSED" if not fails else f"{len(fails)} failed")
-import shutil  # noqa: E402
+# Slot settings come from the environment, with sane defaults.
+verify("slots and answer time default to 4 and 35 s", read_settings() == ["4", "35.0"],
+    str(read_settings()))
+verify(
+    "CLIPVAULT_STUDIO_LOCAL_AI_SLOTS and CLIPVAULT_STUDIO_LOCAL_AI_ANSWER_SECS are read in config",
+    read_settings(CLIPVAULT_STUDIO_LOCAL_AI_SLOTS="2",
+    CLIPVAULT_STUDIO_LOCAL_AI_ANSWER_SECS="20") == ["2", "20.0"])
+verify("OLLAMA_NUM_PARALLEL sizes the slots when ClipVault Studio's own setting is not given",
+    read_settings(OLLAMA_NUM_PARALLEL="6")[:1] == ["6"])
+print("ALL PASSED" if not problems else f'{len(problems)} failed')
+import shutil
 db.engine.dispose()
 shutil.rmtree(os.environ["CLIPVAULT_STUDIO_DATA"], ignore_errors=True)
-sys.exit(1 if fails else 0)
+sys.exit(1 if problems else 0)

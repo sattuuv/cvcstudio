@@ -1,169 +1,282 @@
-"""A clip's first frame is the moment the clip starts, not a still picture repeated to fill a gap.
+"""A clip must open on its first real frame, not a frozen repeat.
 
-After a seek, ffmpeg hands over its first frame still carrying the timestamp it had in the file — a keyframe
-can be a second or two before the moment asked for. The fps filter then fills from zero by repeating that
-frame, so the clip opens on a frozen picture and comes out longer than it was asked for.
-Runs against the code directly, with its own empty data folder."""
+Seeking can deliver a keyframe still stamped with its position in the
+source file, sometimes a second or two early. An fps filter then pads
+from zero by repeating that frame: the clip starts frozen and runs long.
+These checks run the filters directly in a fresh data folder."""
+import array
 import os
 import subprocess
 import sys
 import tempfile
+import wave
 from pathlib import Path
 
 sys.path.insert(0, ".")
-WORK = Path(tempfile.mkdtemp(prefix="pc-clipstart-"))
-os.environ.update(CLIPVAULT_STUDIO_DATA=str(WORK), DATABASE_URL="", CLIPVAULT_STUDIO_ACCOUNTS="0")
+SCRATCH = Path(tempfile.mkdtemp(prefix="pc-clipstart-"))
+os.environ.update(
+    CLIPVAULT_STUDIO_DATA=str(SCRATCH), DATABASE_URL="", CLIPVAULT_STUDIO_ACCOUNTS="0"
+)
 from studio import config, render, split  # noqa: E402
 
-fails = []
+failures = []
+REBASE = "setpts=PTS-STARTPTS"
 
 
-def check(name, got, want=True):
-    ok = want(got) if callable(want) else got == want
-    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"   got {got!r}"))
-    ok or fails.append(name)
+def verify(label, actual, expected=True):
+    passed = expected(actual) if callable(expected) else actual == expected
+    print(("PASS " if passed else "FAIL ") + label + ("" if passed else f"   got {actual!r}"))
+    if not passed:
+        failures.append(label)
 
 
-def unrebased(chain):
-    """Every part of a filter graph that sets a frame rate without first putting its first frame at zero."""
-    bad = []
-    for part in chain.split(";"):
-        if f"fps={config.OUT_FPS}" in part and "setpts=PTS-STARTPTS" not in part:
-            bad.append(part.strip())
-    return bad
+def rate_before_rebase(graph):
+    """Graph branches that fix the frame rate before zeroing timestamps."""
+    offenders = []
+    for branch in graph.split(";"):
+        if f"fps={config.OUT_FPS}" in branch and REBASE not in branch:
+            offenders.append(branch.strip())
+    return offenders
 
 
-# ---- every layout starts the clip's clock before it fixes the frame rate
+def run_ffmpeg(arguments, **kwargs):
+    return subprocess.run(["ffmpeg", *arguments], **kwargs)
+
+
+# Every layout zeroes the clock before it sets a frame rate.
 for layout in render.LAYOUTS:
-    chain = render._filter(layout, 1080, [0, 0, 300, 170] if layout == "gameplay" else None)
-    check(f"{layout} puts the first frame at the start", chain.split(",")[0], "[0:v]setpts=PTS-STARTPTS")
-    check(f"{layout} never sets a frame rate before it", unrebased(chain), [])
+    crop_box = [0, 0, 300, 170] if layout == "gameplay" else None
+    graph = render._filter(layout, 1080, crop_box)
+    verify(f"{layout} puts the first frame at the start", graph.split(",")[0], f"[0:v]{REBASE}")
+    verify(f"{layout} never sets a frame rate before it", rate_before_rebase(graph), [])
 
-# ---- the streamer's cam, stacked and cut from the picture
-CAM = {"stack": True, "bh": 560, "by": 0, "sw": 300, "sh": 300, "sx": 900, "sy": 40, "bw": 1080, "bx": 0,
-       "mask": None, "border": None}
-check("a stacked cam never sets a frame rate before starting the clock", unrebased(render.cam_filter(CAM, "gameplay", 1080)), [])
-CAM["stack"] = False
-check("a cam cut from the picture never does either", unrebased(render.cam_filter(CAM, "gameplay", 1080)), [])
+# The streamer's cam, whether stacked above or cut from the picture.
+cam_plan = {
+    "stack": True, "bh": 560, "by": 0, "sw": 300, "sh": 300,
+    "sx": 900, "sy": 40, "bw": 1080, "bx": 0, "mask": None, "border": None,
+}
+verify(
+    "a stacked cam never sets a frame rate before starting the clock",
+    rate_before_rebase(render.cam_filter(cam_plan, "gameplay", 1080)),
+    [],
+)
+cam_plan["stack"] = False
+verify(
+    "a cam cut from the picture never does either",
+    rate_before_rebase(render.cam_filter(cam_plan, "gameplay", 1080)),
+    [],
+)
 
-# ---- a clip whose first frame arrives late comes out at exactly the rate asked for
-SRC = WORK / "late.mp4"
-subprocess.run(["ffmpeg", "-y", "-v", "error",
-                "-f", "lavfi", "-i", "nullsrc=s=320x180:r=30,noise=alls=30:allf=t",
-                "-t", "5", "-c:v", "libx264", "-preset", "ultrafast", "-g", "150", "-pix_fmt", "yuv420p",
-                str(SRC)], check=True)
-WANT = 3 * config.OUT_FPS
+# A late-arriving first frame still yields exactly the requested count.
+noise_source = SCRATCH / "late.mp4"
+run_ffmpeg(
+    [
+        "-y", "-v", "error",
+        "-f", "lavfi", "-i", "nullsrc=s=320x180:r=30,noise=alls=30:allf=t",
+        "-t", "5", "-c:v", "libx264", "-preset", "ultrafast",
+        "-g", "150", "-pix_fmt", "yuv420p", str(noise_source),
+    ],
+    check=True,
+)
+EXPECTED_FRAMES = 3 * config.OUT_FPS
 
 
-def frames(chain):
-    raw = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-i", str(SRC), "-t", "3", "-an",
-                          "-vf", chain, "-f", "rawvideo", "-"], capture_output=True).stdout or b""
+def count_frames(chain):
+    raw = run_ffmpeg(
+        [
+            "-hide_banner", "-v", "error", "-i", str(noise_source), "-t", "3", "-an",
+            "-vf", chain, "-f", "rawvideo", "-",
+        ],
+        capture_output=True,
+    ).stdout or b""
     return len(raw) // (160 * 90)
 
 
-LATE = "setpts=PTS+1.833/TB"          # the first frame arrives 1.833s into the file's clock, as after a seek
-check("without starting the clock the frame count is wrong",
-      frames(f"{LATE},fps={config.OUT_FPS},scale=160:90,format=gray"), lambda v: v != WANT)
-check("with it, exactly the frames three seconds hold",
-      frames(f"{LATE},setpts=PTS-STARTPTS,fps={config.OUT_FPS},scale=160:90,format=gray"), WANT)
-check("and a clip that already starts at zero is unchanged",
-      frames(f"setpts=PTS-STARTPTS,fps={config.OUT_FPS},scale=160:90,format=gray"), WANT)
+# First frame stamped 1.833s into the file clock, as after a seek.
+DELAYED = "setpts=PTS+1.833/TB"
+TAIL = f"fps={config.OUT_FPS},scale=160:90,format=gray"
+verify(
+    "without starting the clock the frame count is wrong",
+    count_frames(f"{DELAYED},{TAIL}"),
+    lambda count: count != EXPECTED_FRAMES,
+)
+verify(
+    "with it, exactly the frames three seconds hold",
+    count_frames(f"{DELAYED},{REBASE},{TAIL}"),
+    EXPECTED_FRAMES,
+)
+verify(
+    "and a clip that already starts at zero is unchanged",
+    count_frames(f"{REBASE},{TAIL}"),
+    EXPECTED_FRAMES,
+)
 
-# ---- the podcast split: the same two steps, in the graph that draws the layout
-PLAN = {"fps": config.OUT_FPS, "frames": 90, "w": 1280, "h": 720,
-        "segments": [{"a": 0, "b": 45, "mode": "full", "boxes": [{"x": 0, "y": 0, "w": 1280, "h": 720}]},
-                     {"a": 45, "b": 90, "mode": "full", "boxes": [{"x": 0, "y": 0, "w": 1280, "h": 720}]}]}
-CHECK_GRAPH = split.graph(PLAN)
-check("the podcast split puts the first frame at the start", CHECK_GRAPH.split(",")[0], "[0:v]setpts=PTS-STARTPTS")
-check("and never sets a frame rate before it", unrebased(CHECK_GRAPH), [])
+# The podcast split graph follows the same ordering.
+split_plan = {
+    "fps": config.OUT_FPS,
+    "frames": 90,
+    "w": 1280,
+    "h": 720,
+    "segments": [
+        {"a": 0, "b": 45, "mode": "full", "boxes": [{"x": 0, "y": 0, "w": 1280, "h": 720}]},
+        {"a": 45, "b": 90, "mode": "full", "boxes": [{"x": 0, "y": 0, "w": 1280, "h": 720}]},
+    ],
+}
+split_graph = split.graph(split_plan)
+verify("the podcast split puts the first frame at the start", split_graph.split(",")[0], f"[0:v]{REBASE}")
+verify("and never sets a frame rate before it", rate_before_rebase(split_graph), [])
 
-# ---- the sound keeps step with the picture through a real seek
-# A beep and a flash at the same moment, in a source whose only keyframe is at the start: the cut asks for a
-# moment no keyframe sits on, which is where the picture used to come out with a repeated frame at the front.
-import array  # noqa: E402
-import wave  # noqa: E402
-
-BEAT = 3.30
-AV = WORK / "beat.mp4"
-subprocess.run(["ffmpeg", "-y", "-v", "error",
-                "-f", "lavfi", "-i", (f"color=c=0x101010:s=320x180:r=30:d=6,"
-                                      f"drawbox=x=0:y=0:w=320:h=180:color=white:t=fill:"
-                                      f"enable='eq(n,{round(BEAT * 30)})'"),
-                "-f", "lavfi", "-i", (f"aevalsrc='if(between(t,{BEAT},{BEAT}+0.1),0.9*sin(2*PI*1000*t),0)'"
-                                      ":s=48000:d=6"),
-                "-c:v", "libx264", "-preset", "ultrafast", "-g", "300", "-keyint_min", "300",
-                "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest",
-                str(AV)], check=True)
-CUT = WORK / "beat-clip.mp4"
-subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{BEAT:.2f}", "-t", "1.5", "-i", str(AV),
-                "-filter_complex", render._filter("crop", 1800), "-map", "[v0]", "-map", "0:a:0",
-                "-af", render.AUDIO, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", "48000", str(CUT)], check=True)
-
-
-def flash_at(path):
-    """When the flash is shown, in seconds into the clip, and how many frames the clip holds."""
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=64:36,format=gray",
-                          "-f", "rawvideo", "-"], capture_output=True).stdout or b""
-    n = len(raw) // (64 * 36)
-    brightest = [sum(raw[i * 2304:(i + 1) * 2304]) / 2304 for i in range(n)]
-    return brightest.index(max(brightest)) / config.OUT_FPS, n
-
-
-def beep_at(path):
-    """When the beep starts, in seconds into the clip."""
-    wav = path.with_suffix(".wav")
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "48000", str(wav)],
-                   check=True)
-    with wave.open(str(wav)) as w:
-        data = array.array("h")
-        data.frombytes(w.readframes(w.getnframes()))
-    loudest = max(abs(x) for x in data) or 1
-    return next(i / 48000 for i, x in enumerate(data) if abs(x) > loudest * 0.5)
-
-
-FLASH, GOT_FRAMES = flash_at(CUT)
-BEEP = beep_at(CUT)
-check("a flash and a beep at the same moment still line up after the seek", abs(FLASH - BEEP),
-      lambda d: d <= 1.0 / config.OUT_FPS + 0.005)
-check("and the clip holds exactly the frames its length asks for", GOT_FRAMES, int(1.5 * config.OUT_FPS))
-
-# ---- and when the first frame really is late (only reachable by moving it, not by seeking), the sound
-# takes the same step: both streams are put at zero, so the gap the old chain filled with a still picture
-# is closed on both sides instead of moving the picture against the sound.
-LATE = 1.833
-DUR = 2.5                       # long enough to hold the beep even while it is 1.833 s behind the picture
+# Sound and picture stay in step through a real seek. A flash and beep
+# share one moment in a source whose only keyframe is at the start, so
+# the cut lands where no keyframe sits — the old frozen-frame case.
+BEAT_AT = 3.30
+beat_source = SCRATCH / "beat.mp4"
+video_recipe = (
+    "color=c=0x101010:s=320x180:r=30:d=6,"
+    "drawbox=x=0:y=0:w=320:h=180:color=white:t=fill:"
+    f"enable='eq(n,{round(BEAT_AT * 30)})'"
+)
+audio_recipe = (
+    f"aevalsrc='if(between(t,{BEAT_AT},{BEAT_AT}+0.1),0.9*sin(2*PI*1000*t),0)':s=48000:d=6"
+)
+run_ffmpeg(
+    [
+        "-y", "-v", "error",
+        "-f", "lavfi", "-i", video_recipe,
+        "-f", "lavfi", "-i", audio_recipe,
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "300",
+        "-keyint_min", "300", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k", "-shortest", str(beat_source),
+    ],
+    check=True,
+)
+beat_clip = SCRATCH / "beat-clip.mp4"
+run_ffmpeg(
+    [
+        "-y", "-v", "error", "-ss", f"{BEAT_AT:.2f}", "-t", "1.5", "-i", str(beat_source),
+        "-filter_complex", render._filter("crop", 1800),
+        "-map", "[v0]", "-map", "0:a:0", "-af", render.AUDIO,
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-ar", "48000", str(beat_clip),
+    ],
+    check=True,
+)
 
 
-def late_pair(vchain, achain):
-    """A flash at picture moment zero and a beep at sound moment zero, both carried 1.833 s late, run through
-    the two chains. Returns (frame the flash is on, second the beep starts, number of frames)."""
-    raw, pcm = WORK / "late.raw", WORK / "late.pcm"
-    vsrc = ("color=c=0x101010:s=320x180:r=30:d=4,"
-            "drawbox=x=0:y=0:w=320:h=180:color=white:t=fill:enable='eq(n,0)',"
-            f"setpts=PTS+{LATE}/TB")
-    asrc = f"aevalsrc='if(between(t,0,0.2),0.9*sin(2*PI*1000*t),0)':s=48000:d=4,asetpts=PTS+{LATE}/TB"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", vsrc, "-f", "lavfi", "-i", asrc,
-                    "-filter_complex", f"[0:v]{vchain}[v];[1:a]{achain}[a]",
-                    "-map", "[v]", "-t", f"{DUR}", "-f", "rawvideo", "-pix_fmt", "gray", str(raw),
-                    "-map", "[a]", "-t", f"{DUR}", "-f", "s16le", "-ar", "48000", "-ac", "1", str(pcm)],
-                   check=True)
-    data = raw.read_bytes()
-    n = len(data) // (160 * 90)
-    luma = [sum(data[i * 14400:(i + 1) * 14400]) / 14400 for i in range(n)]
+def brightest_frame(raw, frame_bytes):
+    count = len(raw) // frame_bytes
+    averages = [
+        sum(raw[i * frame_bytes:(i + 1) * frame_bytes]) / frame_bytes
+        for i in range(count)
+    ]
+    return averages.index(max(averages)), count
+
+
+def flash_timing(path):
+    """(second the flash appears, total frames) for a rendered clip."""
+    raw = run_ffmpeg(
+        ["-v", "error", "-i", str(path), "-vf", "scale=64:36,format=gray",
+         "-f", "rawvideo", "-"],
+        capture_output=True,
+    ).stdout or b""
+    index, count = brightest_frame(raw, 64 * 36)
+    return index / config.OUT_FPS, count
+
+
+def beep_timing(path):
+    """Second at which the beep starts inside a rendered clip."""
+    wav_path = path.with_suffix(".wav")
+    run_ffmpeg(
+        ["-y", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "48000", str(wav_path)],
+        check=True,
+    )
+    with wave.open(str(wav_path)) as handle:
+        samples = array.array("h")
+        samples.frombytes(handle.readframes(handle.getnframes()))
+    return first_loud_second(samples)
+
+
+def first_loud_second(samples):
+    peak = max(abs(sample) for sample in samples) or 1
+    return next(
+        index / 48000
+        for index, sample in enumerate(samples)
+        if abs(sample) > peak * 0.5
+    )
+
+
+flash_second, clip_frames = flash_timing(beat_clip)
+beep_second = beep_timing(beat_clip)
+within_a_frame = lambda gap: gap <= 1.0 / config.OUT_FPS + 0.005  # noqa: E731
+verify(
+    "a flash and a beep at the same moment still line up after the seek",
+    abs(flash_second - beep_second),
+    within_a_frame,
+)
+verify(
+    "and the clip holds exactly the frames its length asks for",
+    clip_frames,
+    int(1.5 * config.OUT_FPS),
+)
+
+# When both streams genuinely start late (only reachable by shifting
+# them, not by seeking), audio takes the same step as video: the gap the
+# old chain filled with a still picture closes on both sides at once.
+DELAY_SECONDS = 1.833
+# Long enough to contain the beep even while it trails the picture.
+LATE_DURATION = 2.5
+
+
+def delayed_pair(video_chain, audio_chain):
+    """Flash and beep at moment zero, both carried 1.833s late.
+
+    Returns (flash second, beep second, frame count) after the chains.
+    """
+    raw_path, pcm_path = SCRATCH / "late.raw", SCRATCH / "late.pcm"
+    video_source = (
+        "color=c=0x101010:s=320x180:r=30:d=4,"
+        "drawbox=x=0:y=0:w=320:h=180:color=white:t=fill:enable='eq(n,0)',"
+        f"setpts=PTS+{DELAY_SECONDS}/TB"
+    )
+    audio_source = (
+        "aevalsrc='if(between(t,0,0.2),0.9*sin(2*PI*1000*t),0)':s=48000:d=4,"
+        f"asetpts=PTS+{DELAY_SECONDS}/TB"
+    )
+    run_ffmpeg(
+        [
+            "-y", "-v", "error",
+            "-f", "lavfi", "-i", video_source,
+            "-f", "lavfi", "-i", audio_source,
+            "-filter_complex", f"[0:v]{video_chain}[v];[1:a]{audio_chain}[a]",
+            "-map", "[v]", "-t", f"{LATE_DURATION}", "-f", "rawvideo",
+            "-pix_fmt", "gray", str(raw_path),
+            "-map", "[a]", "-t", f"{LATE_DURATION}", "-f", "s16le",
+            "-ar", "48000", "-ac", "1", str(pcm_path),
+        ],
+        check=True,
+    )
+    index, count = brightest_frame(raw_path.read_bytes(), 160 * 90)
     samples = array.array("h")
-    samples.frombytes(pcm.read_bytes())
-    loudest = max(abs(x) for x in samples) or 1
-    beep = next(i / 48000 for i, x in enumerate(samples) if abs(x) > loudest * 0.5)
-    return luma.index(max(luma)) / config.OUT_FPS, beep, n
+    samples.frombytes(pcm_path.read_bytes())
+    return index / config.OUT_FPS, first_loud_second(samples), count
 
 
-LATE_CHAIN = f"setpts=PTS-STARTPTS,fps={config.OUT_FPS},scale=160:90,format=gray"
-check("the sound is put at the start before it is made loud", render.AUDIO.startswith("asetpts=PTS-STARTPTS,"))
-FLASH_LATE, BEEP_LATE, LATE_FRAMES = late_pair(LATE_CHAIN, render.AUDIO)
-check("with the sound taking the same step the two stay together", abs(FLASH_LATE - BEEP_LATE),
-      lambda d: d <= 1.0 / config.OUT_FPS + 0.005)
-check("and the frames are exactly the length asked for", LATE_FRAMES, int(DUR * config.OUT_FPS))
+late_video_chain = f"{REBASE},fps={config.OUT_FPS},scale=160:90,format=gray"
+verify(
+    "the sound is put at the start before it is made loud",
+    render.AUDIO.startswith("asetpts=PTS-STARTPTS,"),
+)
+late_flash, late_beep, late_frames = delayed_pair(late_video_chain, render.AUDIO)
+verify(
+    "with the sound taking the same step the two stay together",
+    abs(late_flash - late_beep),
+    within_a_frame,
+)
+verify(
+    "and the frames are exactly the length asked for",
+    late_frames,
+    int(LATE_DURATION * config.OUT_FPS),
+)
 
-print("ALL PASSED" if not fails else f"{len(fails)} FAILED")
-sys.exit(1 if fails else 0)
+print("ALL PASSED" if not failures else f"{len(failures)} FAILED")
+sys.exit(1 if failures else 0)

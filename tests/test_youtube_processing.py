@@ -1,59 +1,118 @@
-"""A YouTube post counts as posted only once YouTube has finished processing the video: it stays "posting" while
-YouTube works on it, becomes "posted" when it's ready, "failed" with YouTube's reason if it's turned down, and a
-restart in between doesn't mark it failed. Nothing is uploaded (YouTube is stood in for)."""
-import os, sys, tempfile, time
-os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-ytp-"); os.environ["DATABASE_URL"] = ""
+"""When a YouTube post counts as posted.
+
+Uploading is not the end: while YouTube is still processing, the post
+stays in its posting state; once processing finishes it becomes posted;
+if YouTube rejects the video, the post fails carrying YouTube's reason.
+A video still processing after the maximum wait counts as posted, and
+restarting the app mid-processing must not mark the post as a broken
+upload. YouTube itself is replaced by a scripted stand-in.
+"""
+import os
+import sys
+import tempfile
+import time
+
+os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-ytp-")
+os.environ["DATABASE_URL"] = ""
 sys.path.insert(0, ".")
-from studio import accounts, auth, ctx, db, posting   # noqa: E402
+
+from studio import accounts, auth, ctx, db, posting  # noqa: E402
+
 db.init()
-fails = []
+failures = []
 
 
-def check(n, ok, x=""):
-    print(("PASS " if ok else "FAIL ") + n + (f"  {x}" if x and not ok else "")); ok or fails.append(n)
+def verify(label, condition, detail=""):
+    print(("PASS " if condition else "FAIL ") + label + (f"  {detail}" if detail and not condition else ""))
+    if not condition:
+        failures.append(label)
 
 
-u, _ = auth._create("ytp@example.com", "Y", password_hash="x")
-state = {"v1": ("uploaded", ""), "v2": ("rejected", "duplicate")}
-accounts.youtube_states = lambda acc, ids: {i: state[i] for i in ids}
-accounts.get = lambda aid: {"id": aid, "platform": "youtube", "name": "My channel"}
-posting._mirror = lambda p: None
+account, _ = auth._create("ytp@example.com", "Y", password_hash="x")
+
+# What YouTube reports for each remote video; tests change this as they go.
+remote_states = {"v1": ("uploaded", ""), "v2": ("rejected", "duplicate")}
+accounts.youtube_states = lambda acc, ids: {video_id: remote_states[video_id] for video_id in ids}
+accounts.get = lambda account_id: {"id": account_id, "platform": "youtube", "name": "My channel"}
+posting._mirror = lambda post_record: None
 posting._save = lambda: None
 
 
-def post(rid):
-    p = {"id": "p" + rid, "user": u.id, "account": "acc1", "account_name": "My channel", "platform": "youtube", "creator": "",
-         "job": "j", "clip": "c", "title": "Clip", "status": "posting", "processing": True, "uploaded_at": time.time(),
-         "remote_id": rid, "url": f"https://www.youtube.com/shorts/{rid}", "due_at": time.time(), "tries": 0}
-    posting._posts.append(p)
-    return p
+def make_post(remote_id):
+    """Add a post that has uploaded and is waiting on YouTube."""
+    record = {
+        "id": "p" + remote_id,
+        "user": account.id,
+        "account": "acc1",
+        "account_name": "My channel",
+        "platform": "youtube",
+        "creator": "",
+        "job": "j",
+        "clip": "c",
+        "title": "Clip",
+        "status": "posting",
+        "processing": True,
+        "uploaded_at": time.time(),
+        "remote_id": remote_id,
+        "url": f"https://www.youtube.com/shorts/{remote_id}",
+        "due_at": time.time(),
+        "tries": 0,
+    }
+    posting._posts.append(record)
+    return record
 
 
-with ctx.as_user(u.id):
-    a, b = post("v1"), post("v2")
-    posting.creators.log = lambda *x: None
-    posting.alerts.notify = lambda *x, **k: None
-    posting.check_processing()
-    check("while YouTube processes it, the post is still posting", a["status"] == "posting" and a["processing"])
-    check("a video YouTube turns down fails, with YouTube's reason", b["status"] == "failed" and "same as a video" in b["error"], str(b))
-    state["v1"] = ("processed", "")
-    posting.check_processing()
-    check("once YouTube is done it's posted", a["status"] == "posted" and not a["processing"] and a.get("posted_at"))
-    c = post("v3"); state["v3"] = ("uploaded", ""); c["uploaded_at"] = time.time() - posting.PROCESSING_MAX - 5
-    posting.check_processing()
-    check("a video YouTube is still busy with after hours counts as posted", c["status"] == "posted")
+with ctx.as_user(account.id):
+    still_processing = make_post("v1")
+    turned_down = make_post("v2")
+    posting.creators.log = lambda *args: None
+    posting.alerts.notify = lambda *args, **kwargs: None
 
-# a restart while YouTube processes: not counted as a broken upload
-d = post("v4")
-real = posting.threading.Thread
-posting.threading.Thread = lambda *a, **k: type("T", (), {"start": lambda self: None})()
+    posting.check_processing()
+    verify(
+        "while YouTube processes it, the post is still posting",
+        still_processing["status"] == "posting" and still_processing["processing"],
+    )
+    verify(
+        "a video YouTube turns down fails, with YouTube's reason",
+        turned_down["status"] == "failed" and "same as a video" in turned_down["error"],
+        str(turned_down),
+    )
+
+    remote_states["v1"] = ("processed", "")
+    posting.check_processing()
+    verify(
+        "once YouTube is done it's posted",
+        still_processing["status"] == "posted"
+        and not still_processing["processing"]
+        and bool(still_processing.get("posted_at")),
+    )
+
+    long_wait = make_post("v3")
+    remote_states["v3"] = ("uploaded", "")
+    long_wait["uploaded_at"] = time.time() - posting.PROCESSING_MAX - 5
+    posting.check_processing()
+    verify(
+        "a video YouTube is still busy with after hours counts as posted",
+        long_wait["status"] == "posted",
+    )
+
+# Restarting while YouTube processes must keep waiting, not fail the post.
+waiting_at_restart = make_post("v4")
+real_thread_class = posting.threading.Thread
+posting.threading.Thread = lambda *args, **kwargs: type(
+    "T", (), {"start": lambda self: None}
+)()
 posting.jobs.on_clip_ready = []
 try:
     posting.start()
-except Exception:  # noqa: BLE001
+except Exception:  # noqa: BLE001 - startup details are not what is checked here
     pass
-posting.threading.Thread = real
-check("a restart while YouTube processes keeps waiting for it", d["status"] == "posting" and d["processing"])
+posting.threading.Thread = real_thread_class
+verify(
+    "a restart while YouTube processes keeps waiting for it",
+    waiting_at_restart["status"] == "posting" and waiting_at_restart["processing"],
+)
 
-print("\nALL PASS" if not fails else f"\n{len(fails)} FAILED: {fails}")
-sys.exit(1 if fails else 0)
+print("\nALL PASS" if not failures else f"\n{len(failures)} FAILED: {failures}")
+sys.exit(1 if failures else 0)

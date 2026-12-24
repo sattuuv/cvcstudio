@@ -1,65 +1,155 @@
-"""Full videos deleted after a set time (Settings, Storage): off unless the owner picks a time; then a finished
-video's full file is deleted once its time is up, keeping each clip's own stretch so it can still be re-trimmed.
-A video with no clips, or still being made, is left alone. Real ffmpeg on a made-up video; no AI is called."""
-import json, os, subprocess, sys, tempfile, time
+"""Automatic expiry of full-length source videos.
+
+With no retention period chosen, nothing is removed. Once the owner picks
+one of the allowed periods, a finished video whose clips are ready loses
+its full source file after that period, while each clip keeps a saved copy
+of its own range for later re-trimming. Videos without clips, or whose
+clips are still rendering, are left alone. Uses real ffmpeg media and no AI.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
-os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-keep-"); os.environ["DATABASE_URL"] = ""
+
+os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-keep-")
+os.environ["DATABASE_URL"] = ""
 os.environ.pop("CLIPVAULT_STUDIO_TIDY", None)
 sys.path.insert(0, ".")
-from studio import jobs   # noqa: E402
-fails = []
+
+from studio import jobs  # noqa: E402
+
+failures = []
 
 
-def check(n, ok, x=""):
-    print(("PASS " if ok else "FAIL ") + n + (f"  {x}" if x and not ok else "")); ok or fails.append(n)
+def record(label, condition, detail=""):
+    suffix = f"  {detail}" if detail and not condition else ""
+    print(("PASS " if condition else "FAIL ") + label + suffix)
+    if not condition:
+        failures.append(label)
 
 
-def video(name, clips):
-    root = Path(tempfile.mkdtemp(prefix="pc-keep-job-")); (root / "clips").mkdir()
-    src = root / "source.mp4"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-f", "lavfi", "-i",
-                    "sine=frequency=440:beep_factor=4", "-t", "40", "-g", "30", "-c:v", "libx264", "-preset", "ultrafast",
-                    "-c:a", "aac", str(src)], check=True)
-    job = {"id": name, "user": "local", "dir": str(root), "duration": 40.0, "status": "done", "kind": "video",
-           "source_path": str(src), "source": {"type": "upload", "path": str(src)}, "created": time.time() - 3 * 86400,
-           "took": 60, "done_at": time.time() - 2 * 86400, "clips": clips}
-    jobs._jobs[name] = job
-    return job, src
+def make_finished_video(job_id, clips):
+    """Create a 40-second synthetic source and register it as a done job."""
+    folder = Path(tempfile.mkdtemp(prefix="pc-keep-job-"))
+    (folder / "clips").mkdir()
+    source = folder / "source.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
+            "-f", "lavfi", "-i", "sine=frequency=440:beep_factor=4",
+            "-t", "40", "-g", "30",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-c:a", "aac", str(source),
+        ],
+        check=True,
+    )
+    entry = {
+        "id": job_id,
+        "user": "local",
+        "dir": str(folder),
+        "duration": 40.0,
+        "status": "done",
+        "kind": "video",
+        "source_path": str(source),
+        "source": {"type": "upload", "path": str(source)},
+        "created": time.time() - 3 * 86400,
+        "took": 60,
+        "done_at": time.time() - 2 * 86400,
+        "clips": clips,
+    }
+    jobs._jobs[job_id] = entry
+    return entry, source
 
 
-jobs.save = lambda j: None
-check("nothing is deleted by default", jobs.keep_hours() == 0)
-a, a_src = video("k1", [{"id": "c1", "status": "done", "start": 10.0, "end": 20.0}])
-check("...so a video shows no countdown", jobs.gone_at(a) is None and jobs.kept(a)["until"] is None)
-check("...and the timed pass leaves it", jobs.expire_videos() == 0 and a_src.exists())
+jobs.save = lambda entry: None
 
+# Default state: retention is off, so there is no deadline and no deletion.
+record("nothing is deleted by default", jobs.keep_hours() == 0)
+kept_job, kept_source = make_finished_video(
+    "k1", [{"id": "c1", "status": "done", "start": 10.0, "end": 20.0}]
+)
+record(
+    "...so a video shows no countdown",
+    jobs.gone_at(kept_job) is None and jobs.kept(kept_job)["until"] is None,
+)
+record(
+    "...and the timed pass leaves it",
+    jobs.expire_videos() == 0 and kept_source.exists(),
+)
+
+# Only the offered retention periods may be stored.
 try:
     jobs.set_keep_hours(5)
-    check("a time that isn't one of the choices is refused", False)
 except ValueError:
-    check("a time that isn't one of the choices is refused", True)
-check("a time is saved", jobs.set_keep_hours(72) == 72 and jobs.keep_hours() == 72)
-check("...and read back from the data folder", json.loads((Path(os.environ["CLIPVAULT_STUDIO_DATA"]) / "keep.json").read_text())["hours"] == 72)
-g = jobs.gone_at(a)
-check("a video's countdown starts when its clips were made", g and abs(g - (a["done_at"] + 72 * 3600)) < 1, g)
-check("...and the timeline is told when", jobs.kept(a)["until"] == round(g))
+    record("a time that isn't one of the choices is refused", True)
+else:
+    record("a time that isn't one of the choices is refused", False)
 
-b, b_src = video("k2", [])
-c, c_src = video("k3", [{"id": "c3", "status": "rendering", "start": 5.0, "end": 12.0}])
-d, d_src = video("k4", [{"id": "c4", "status": "done", "start": 5.0, "end": 12.0}])
-d["done_at"] = time.time() - 4 * 86400
-c["done_at"] = time.time() - 4 * 86400
-check("a video with no clips has no countdown", jobs.gone_at(b) is None)
-n = jobs.expire_videos()
-check("only the video whose time is up is deleted", n == 1 and not d_src.exists() and a_src.exists() and c_src.exists(), n)
-clip = d["clips"][0]
-check("...keeping its clip's own stretch, to re-trim", clip.get("src") and Path(clip["src"]).is_file(), clip)
-check("...and it has no countdown any more", jobs.gone_at(d) is None and jobs.kept(d)["here"] is False)
+record("a time is saved", jobs.set_keep_hours(72) == 72 and jobs.keep_hours() == 72)
+stored = json.loads(
+    (Path(os.environ["CLIPVAULT_STUDIO_DATA"]) / "keep.json").read_text()
+)
+record("...and read back from the data folder", stored["hours"] == 72)
 
-check("Delete it now works with automatic tidying off", jobs.slim(a, force=True) > 0 and not a_src.exists())
-check("...but nothing is deleted without being asked", jobs.slim(c) == 0 and c_src.exists())
+deadline = jobs.gone_at(kept_job)
+record(
+    "a video's countdown starts when its clips were made",
+    deadline and abs(deadline - (kept_job["done_at"] + 72 * 3600)) < 1,
+    deadline,
+)
+record("...and the timeline is told when", jobs.kept(kept_job)["until"] == round(deadline))
+
+# Three more videos: no clips, a clip still rendering, and one past expiry.
+no_clips_job, _no_clips_source = make_finished_video("k2", [])
+rendering_job, rendering_source = make_finished_video(
+    "k3", [{"id": "c3", "status": "rendering", "start": 5.0, "end": 12.0}]
+)
+expired_job, expired_source = make_finished_video(
+    "k4", [{"id": "c4", "status": "done", "start": 5.0, "end": 12.0}]
+)
+expired_job["done_at"] = time.time() - 4 * 86400
+rendering_job["done_at"] = time.time() - 4 * 86400
+
+record("a video with no clips has no countdown", jobs.gone_at(no_clips_job) is None)
+removed = jobs.expire_videos()
+record(
+    "only the video whose time is up is deleted",
+    removed == 1
+    and not expired_source.exists()
+    and kept_source.exists()
+    and rendering_source.exists(),
+    removed,
+)
+expired_clip = expired_job["clips"][0]
+record(
+    "...keeping its clip's own stretch, to re-trim",
+    expired_clip.get("src") and Path(expired_clip["src"]).is_file(),
+    expired_clip,
+)
+record(
+    "...and it has no countdown any more",
+    jobs.gone_at(expired_job) is None and jobs.kept(expired_job)["here"] is False,
+)
+
+# Manual slimming works even without a retention period; an unforced call
+# must not remove anything.
+record(
+    "Delete it now works with automatic tidying off",
+    jobs.slim(kept_job, force=True) > 0 and not kept_source.exists(),
+)
+record(
+    "...but nothing is deleted without being asked",
+    jobs.slim(rendering_job) == 0 and rendering_source.exists(),
+)
 jobs.set_keep_hours(0)
-check("Keep them turns it off again", jobs.keep_hours() == 0 and jobs.gone_at(c) is None)
+record(
+    "Keep them turns it off again",
+    jobs.keep_hours() == 0 and jobs.gone_at(rendering_job) is None,
+)
 
-print("ALL PASS" if not fails else f"FAILED: {', '.join(fails)}")
-sys.exit(1 if fails else 0)
+print("ALL PASS" if not failures else f"FAILED: {', '.join(failures)}")
+sys.exit(1 if failures else 0)

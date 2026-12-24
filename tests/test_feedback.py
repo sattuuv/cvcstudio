@@ -1,94 +1,227 @@
-"""The admin's Feedback page: newest first, a message stops being new
-once an admin has had it on screen, and messages nobody needs can be removed, one by one or the whole list."""
-import os, sys, tempfile, time
+"""The admin feedback inbox.
+
+Messages are listed newest first, stop counting as new once an admin has
+actually had them on screen, and can be removed individually or as the
+whole visible list.
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+import time
+
 os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-fb-")
 os.environ.update(DATABASE_URL="", CLIPVAULT_STUDIO_VERIFY_EMAIL="0")
 sys.path.insert(0, ".")
-from fastapi.testclient import TestClient   # noqa: E402
-import sqlalchemy as sa   # noqa: E402
-from studio import auth, db, feedback, server   # noqa: E402
+
+import sqlalchemy as sa  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from studio import auth, db, feedback, server  # noqa: E402
+
 db.init()
-fails = []
+failures = []
 
 
-def check(n, got, want=True):
-    ok = want(got) if callable(want) else got == want
-    print(("PASS " if ok else "FAIL ") + n + ("" if ok else f"   got {got!r}")); ok or fails.append(n)
+def record(label, actual, expected=True):
+    matched = expected(actual) if callable(expected) else actual == expected
+    print(("PASS " if matched else "FAIL ") + label + ("" if matched else f"   got {actual!r}"))
+    if not matched:
+        failures.append(label)
 
 
-def person(email, admin=False):
-    u, _ = auth._create(email, email.split("@")[0], password_hash="x")
-    if admin:
-        with db.engine.begin() as c:
-            c.execute(db.users.update().where(db.users.c.id == u.id).values(is_admin=True))
-    return u
+def make_person(email, make_admin=False):
+    person, _ = auth._create(email, email.split("@")[0], password_hash="x")
+    if make_admin:
+        with db.engine.begin() as connection:
+            connection.execute(
+                db.users.update().where(db.users.c.id == person.id).values(is_admin=True)
+            )
+    return person
 
 
-BASE = "https://clips.example.com"
-H = {"Origin": BASE}
+BASE_URL = "https://clips.example.com"
+ORIGIN_HEADERS = {"Origin": BASE_URL}
 
 
-def client(u):
-    cl = TestClient(server.app, base_url=BASE, follow_redirects=False)
-    cl.cookies.set(auth.COOKIE, auth.start_session(u.id))
-    return cl
+def signed_in_client(person):
+    client = TestClient(server.app, base_url=BASE_URL, follow_redirects=False)
+    client.cookies.set(auth.COOKIE, auth.start_session(person.id))
+    return client
 
 
-boss, free, payer, tester, refunded, gifted = (person("boss@example.com", True), person("free@example.com"), person("payer@example.com"),
-                                               person("tester@example.com"), person("refunded@example.com"), person("gifted@example.com"))
-# (the names are only labels here: there is no money in ClipVault Studio, so nobody is put first)
+admin_person = make_person("boss@example.com", True)
+free_person = make_person("free@example.com")
+payer_person = make_person("payer@example.com")
+tester_person = make_person("tester@example.com")
+refunded_person = make_person("refunded@example.com")
+gifted_person = make_person("gifted@example.com")
+# These labels carry no priority: the product has no paid tier to sort by.
 
-t0 = time.time() - 1000
-order = [(payer, "bug", "Paid: my oldest message"), (free, "idea", "Free: an idea"), (tester, "other", "Test money"),
-         (refunded, "bug", "Refunded"), (gifted, "bug", "Gifted"), (payer, "idea", "Paid: my newer message"), (free, "bug", "Free: the newest")]
-ids = {}
-for i, (u, kind, msg) in enumerate(order):
-    ids[msg] = feedback.submit(u.id, kind, msg)["id"]
-    with db.engine.begin() as c:
-        c.execute(db.feedback.update().where(db.feedback.c.id == ids[msg]).values(t=t0 + i))
+submitted_from = time.time() - 1000
+submission_order = [
+    (payer_person, "bug", "Paid: my oldest message"),
+    (free_person, "idea", "Free: an idea"),
+    (tester_person, "other", "Test money"),
+    (refunded_person, "bug", "Refunded"),
+    (gifted_person, "bug", "Gifted"),
+    (payer_person, "idea", "Paid: my newer message"),
+    (free_person, "bug", "Free: the newest"),
+]
+message_ids = {}
+for offset, (sender, kind, message) in enumerate(submission_order):
+    message_ids[message] = feedback.submit(sender.id, kind, message)["id"]
+    with db.engine.begin() as connection:
+        connection.execute(
+            db.feedback.update()
+            .where(db.feedback.c.id == message_ids[message])
+            .values(t=submitted_from + offset)
+        )
 
-adm, usr = client(boss), client(free)
-got = adm.get("/api/admin/feedback?status=open").json()
-check("newest first", [x["message"] for x in got["items"]],
-      ["Free: the newest", "Paid: my newer message", "Gifted", "Refunded", "Test money", "Free: an idea", "Paid: my oldest message"])
-check("each says who sent it", got["items"][0]["email"], "free@example.com")
-check("every message starts as new", got["counts"], {"new": 7, "seen": 0, "done": 0})
+admin_client = signed_in_client(admin_person)
+ordinary_client = signed_in_client(free_person)
 
-# having them on screen is what makes them seen
-shown = [ids["Paid: my newer message"], ids["Free: an idea"]]
-check("the messages an admin has on screen stop being new", adm.post("/api/admin/feedback/seen", json={"ids": shown}, headers=H).json(), {"seen": 2})
-check("...and are not counted twice", adm.post("/api/admin/feedback/seen", json={"ids": shown}, headers=H).json(), {"seen": 0})
-got = adm.get("/api/admin/feedback?status=open").json()
-check("seen messages stay in the open list until they are dealt with", (got["counts"], len(got["items"])), ({"new": 5, "seen": 2, "done": 0}, 7))
-adm.post(f"/api/admin/feedback/{ids['Free: an idea']}", json={"status": "done"}, headers=H)
-check("a message marked done is not marked seen again", adm.post("/api/admin/feedback/seen", json={"ids": [ids["Free: an idea"]]}, headers=H).json(), {"seen": 0})
-check("done leaves the open list", ([x["message"] for x in adm.get("/api/admin/feedback?status=done").json()["items"]],
-                                  len(adm.get("/api/admin/feedback?status=open").json()["items"])), (["Free: an idea"], 6))
-check("the whole list has them all, newest first", [x["message"] for x in adm.get("/api/admin/feedback").json()["items"]][:2],
-      ["Free: the newest", "Paid: my newer message"])
+open_listing = admin_client.get("/api/admin/feedback?status=open").json()
+record(
+    "newest first",
+    [item["message"] for item in open_listing["items"]],
+    [
+        "Free: the newest",
+        "Paid: my newer message",
+        "Gifted",
+        "Refunded",
+        "Test money",
+        "Free: an idea",
+        "Paid: my oldest message",
+    ],
+)
+record("each says who sent it", open_listing["items"][0]["email"], "free@example.com")
+record("every message starts as new", open_listing["counts"], {"new": 7, "seen": 0, "done": 0})
 
-# removing
-check("one message can be removed", adm.post("/api/admin/feedback/remove", json={"ids": [ids["Gifted"]]}, headers=H).json(), {"removed": 1})
-check("...and is gone for good", adm.post("/api/admin/feedback/remove", json={"ids": [ids["Gifted"]]}, headers=H).json(), {"removed": 0})
-late = feedback.submit(payer.id, "bug", "Arrived while the admin was reading")["id"]
-on_screen = [x["id"] for x in got["items"]]
-r = adm.post("/api/admin/feedback/remove", json={"ids": on_screen}, headers=H).json()
-left = adm.get("/api/admin/feedback").json()
-check("the whole list can be emptied in one go", r["removed"], 6)
-check("...but a message that arrived meanwhile is never removed unread", [x["id"] for x in left["items"]], [late])
-check("the counts follow", left["counts"], {"new": 1, "seen": 0, "done": 0})
-with db.engine.connect() as c:
-    log = [r.detail for r in c.execute(sa.select(db.admin_log).where(db.admin_log.c.action == "feedback").order_by(db.admin_log.c.id))]
-check("what was removed is in the admin's activity", log, ["Removed 1 feedback message", "Removed 6 feedback messages"])
-check("ids that aren't numbers are refused", adm.post("/api/admin/feedback/remove", json={"ids": ["all"]}, headers=H).status_code, 400)
-check("nothing named, nothing removed", adm.post("/api/admin/feedback/remove", json={}, headers=H).json(), {"removed": 0})
+# Only messages actually shown to the admin become seen, and only once.
+displayed_ids = [message_ids["Paid: my newer message"], message_ids["Free: an idea"]]
+record(
+    "the messages an admin has on screen stop being new",
+    admin_client.post("/api/admin/feedback/seen", json={"ids": displayed_ids}, headers=ORIGIN_HEADERS).json(),
+    {"seen": 2},
+)
+record(
+    "...and are not counted twice",
+    admin_client.post("/api/admin/feedback/seen", json={"ids": displayed_ids}, headers=ORIGIN_HEADERS).json(),
+    {"seen": 0},
+)
+open_listing = admin_client.get("/api/admin/feedback?status=open").json()
+record(
+    "seen messages stay in the open list until they are dealt with",
+    (open_listing["counts"], len(open_listing["items"])),
+    ({"new": 5, "seen": 2, "done": 0}, 7),
+)
+admin_client.post(
+    f"/api/admin/feedback/{message_ids['Free: an idea']}",
+    json={"status": "done"},
+    headers=ORIGIN_HEADERS,
+)
+record(
+    "a message marked done is not marked seen again",
+    admin_client.post(
+        "/api/admin/feedback/seen",
+        json={"ids": [message_ids["Free: an idea"]]},
+        headers=ORIGIN_HEADERS,
+    ).json(),
+    {"seen": 0},
+)
+record(
+    "done leaves the open list",
+    (
+        [item["message"] for item in admin_client.get("/api/admin/feedback?status=done").json()["items"]],
+        len(admin_client.get("/api/admin/feedback?status=open").json()["items"]),
+    ),
+    (["Free: an idea"], 6),
+)
+record(
+    "the whole list has them all, newest first",
+    [item["message"] for item in admin_client.get("/api/admin/feedback").json()["items"]][:2],
+    ["Free: the newest", "Paid: my newer message"],
+)
 
-# only admins
-check("someone who isn't an admin can't see, mark or remove feedback",
-      (usr.get("/api/admin/feedback").status_code, usr.post("/api/admin/feedback/seen", json={"ids": [late]}, headers=H).status_code,
-       usr.post("/api/admin/feedback/remove", json={"ids": [late]}, headers=H).status_code), (404, 404, 404))
-check("...and the message is still there", len(adm.get("/api/admin/feedback").json()["items"]), 1)
+# Removal, including a message arriving while the admin is reading.
+record(
+    "one message can be removed",
+    admin_client.post(
+        "/api/admin/feedback/remove", json={"ids": [message_ids["Gifted"]]}, headers=ORIGIN_HEADERS
+    ).json(),
+    {"removed": 1},
+)
+record(
+    "...and is gone for good",
+    admin_client.post(
+        "/api/admin/feedback/remove", json={"ids": [message_ids["Gifted"]]}, headers=ORIGIN_HEADERS
+    ).json(),
+    {"removed": 0},
+)
+late_id = feedback.submit(payer_person.id, "bug", "Arrived while the admin was reading")["id"]
+visible_ids = [item["id"] for item in open_listing["items"]]
+bulk_removal = admin_client.post(
+    "/api/admin/feedback/remove", json={"ids": visible_ids}, headers=ORIGIN_HEADERS
+).json()
+remaining_listing = admin_client.get("/api/admin/feedback").json()
+record("the whole list can be emptied in one go", bulk_removal["removed"], 6)
+record(
+    "...but a message that arrived meanwhile is never removed unread",
+    [item["id"] for item in remaining_listing["items"]],
+    [late_id],
+)
+record("the counts follow", remaining_listing["counts"], {"new": 1, "seen": 0, "done": 0})
 
-print("ALL PASSED" if not fails else f"{len(fails)} FAILED")
-import shutil; db.engine.dispose(); shutil.rmtree(os.environ["CLIPVAULT_STUDIO_DATA"], ignore_errors=True)   # noqa: E702,E402
-sys.exit(1 if fails else 0)
+with db.engine.connect() as connection:
+    activity_details = [
+        row.detail
+        for row in connection.execute(
+            sa.select(db.admin_log)
+            .where(db.admin_log.c.action == "feedback")
+            .order_by(db.admin_log.c.id)
+        )
+    ]
+record(
+    "what was removed is in the admin's activity",
+    activity_details,
+    ["Removed 1 feedback message", "Removed 6 feedback messages"],
+)
+record(
+    "ids that aren't numbers are refused",
+    admin_client.post(
+        "/api/admin/feedback/remove", json={"ids": ["all"]}, headers=ORIGIN_HEADERS
+    ).status_code,
+    400,
+)
+record(
+    "nothing named, nothing removed",
+    admin_client.post("/api/admin/feedback/remove", json={}, headers=ORIGIN_HEADERS).json(),
+    {"removed": 0},
+)
+
+# Non-admins get none of these powers.
+record(
+    "someone who isn't an admin can't see, mark or remove feedback",
+    (
+        ordinary_client.get("/api/admin/feedback").status_code,
+        ordinary_client.post(
+            "/api/admin/feedback/seen", json={"ids": [late_id]}, headers=ORIGIN_HEADERS
+        ).status_code,
+        ordinary_client.post(
+            "/api/admin/feedback/remove", json={"ids": [late_id]}, headers=ORIGIN_HEADERS
+        ).status_code,
+    ),
+    (404, 404, 404),
+)
+record(
+    "...and the message is still there",
+    len(admin_client.get("/api/admin/feedback").json()["items"]),
+    1,
+)
+
+print("ALL PASSED" if not failures else f"{len(failures)} FAILED")
+db.engine.dispose()
+shutil.rmtree(os.environ["CLIPVAULT_STUDIO_DATA"], ignore_errors=True)
+sys.exit(1 if failures else 0)

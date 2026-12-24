@@ -1,42 +1,107 @@
-"""A live clip waiting to be made keeps its footage. On 16 Nov 2026 live clips waited in a busy render queue longer
-than the 20-minute buffer, the buffer trimmed their footage, and they failed with "That part of the stream is no
-longer in the buffer". Footage a waiting clip needs is now kept until the clip has its own copy."""
-import os, sys, tempfile, threading
+"""Buffer trimming must spare footage that a queued live clip still needs.
+
+Regression background: queued clips once waited past the 20-minute buffer
+window, their source pieces were deleted, and rendering then failed because
+that part of the stream was gone. Pieces are now held until the clip has
+copied what it needs.
+"""
+
+import os
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
 os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-livebuf-")
 os.environ["DATABASE_URL"] = ""
 sys.path.insert(0, ".")
-from pathlib import Path   # noqa: E402
-from studio import config, live   # noqa: E402
-fails = []
+
+from studio import config, live  # noqa: E402
 
 
-def check(n, got, want=True):
-    print(("PASS " if got == want else "FAIL ") + n + ("" if got == want else f"   got {got!r}")); got == want or fails.append(n)
+class Verdicts:
+    def __init__(self):
+        self.missed = []
+
+    def expect_equal(self, label, actual, expected=True):
+        passed = actual == expected
+        suffix = "" if passed else f"   got {actual!r}"
+        print(("PASS " if passed else "FAIL ") + label + suffix)
+        if not passed:
+            self.missed.append(label)
 
 
-buf = Path(tempfile.mkdtemp(prefix="buf-"))
-rows = []
-for i in range(300):                        # 300 pieces of 10 s: 50 minutes of stream
-    (buf / f"s{i:04d}.ts").write_bytes(b"x")
-    rows.append(f"s{i:04d}.ts,{i * 10}.0,{i * 10 + 10}.0")
-(buf / "p01.csv").write_text("\n".join(rows), encoding="utf-8")
+def build_buffer_folder():
+    """Fifty minutes of stream as 300 ten-second pieces plus their index."""
+    folder = Path(tempfile.mkdtemp(prefix="buf-"))
+    index_lines = []
+    for piece in range(300):
+        (folder / f"s{piece:04d}.ts").write_bytes(b"x")
+        index_lines.append(f"s{piece:04d}.ts,{piece * 10}.0,{piece * 10 + 10}.0")
+    (folder / "p01.csv").write_text("\n".join(index_lines), encoding="utf-8")
+    return folder
 
-s = live.Session.__new__(live.Session)
-s.lock, s.buf, s.part, s.csv_seen, s.segments, s.seg_clock = threading.RLock(), buf, 1, {}, [], 0.0
-s.csv_end, s.listed, s.swept, s.fixed = {}, set(), 0.0, {}
-s.settings = {"buffer_min": 20}
-s.job = {"clips": [{"id": "clip001", "start": 600.0, "end": 630.0, "status": "queued"}]}
 
-s._scan_segments()
-check("a clip at minute 10 still waiting: its footage is kept past the 20-minute buffer", (buf / "s0060.ts").exists())
-check("footage from before it is trimmed as usual", (buf / "s0010.ts").exists(), False)
-check("the last 20 minutes are kept", all((buf / f"s{i:04d}.ts").exists() for i in range(180, 300)))
+def bare_session(folder):
+    """A Session with just the fields the segment scan touches."""
+    session = live.Session.__new__(live.Session)
+    session.lock = threading.RLock()
+    session.buf = folder
+    session.part = 1
+    session.csv_seen = {}
+    session.segments = []
+    session.seg_clock = 0.0
+    session.csv_end = {}
+    session.listed = set()
+    session.swept = 0.0
+    session.fixed = {}
+    session.settings = {"buffer_min": 20}
+    session.job = {
+        "clips": [{"id": "clip001", "start": 600.0, "end": 630.0, "status": "queued"}]
+    }
+    return session
 
-s.job["clips"][0].update(status="rendering", src="clip001.src.ts")      # it has its own copy now
-s._scan_segments()
-check("once the clip has its own copy, its footage is trimmed", (buf / "s0060.ts").exists(), False)
-check("the last 20 minutes are still kept", (buf / "s0200.ts").exists())
 
-check("live clips are made by several workers", config.LIVE_RENDER_WORKERS >= 2)
-print("ALL PASSED" if not fails else f"{len(fails)} FAILED")
-sys.exit(1 if fails else 0)
+def main():
+    verdicts = Verdicts()
+    folder = build_buffer_folder()
+    session = bare_session(folder)
+
+    session._scan_segments()
+    verdicts.expect_equal(
+        "a clip at minute 10 still waiting: its footage is kept past the 20-minute buffer",
+        (folder / "s0060.ts").exists(),
+    )
+    verdicts.expect_equal(
+        "footage from before it is trimmed as usual",
+        (folder / "s0010.ts").exists(),
+        False,
+    )
+    verdicts.expect_equal(
+        "the last 20 minutes are kept",
+        all((folder / f"s{piece:04d}.ts").exists() for piece in range(180, 300)),
+    )
+
+    # The clip now owns a copy, so the hold on the original pieces ends.
+    session.job["clips"][0].update(status="rendering", src="clip001.src.ts")
+    session._scan_segments()
+    verdicts.expect_equal(
+        "once the clip has its own copy, its footage is trimmed",
+        (folder / "s0060.ts").exists(),
+        False,
+    )
+    verdicts.expect_equal(
+        "the last 20 minutes are still kept",
+        (folder / "s0200.ts").exists(),
+    )
+    verdicts.expect_equal(
+        "live clips are made by several workers",
+        config.LIVE_RENDER_WORKERS >= 2,
+    )
+
+    print("ALL PASSED" if not verdicts.missed else f"{len(verdicts.missed)} FAILED")
+    return 1 if verdicts.missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
