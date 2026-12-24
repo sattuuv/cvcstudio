@@ -4,6 +4,12 @@
 # CLIPVAULT_STUDIO_ASR_TOKEN. Keep port 9000 closed to the internet: only the private network should reach it.
 services:
   asr:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+        compress: "true"
     build:
       context: ../..
       dockerfile: deploy/gpu/Dockerfile
