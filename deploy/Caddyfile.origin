@@ -1,18 +1,31 @@
-# Behind Cloudflare's CDN (orange cloud): HTTPS between Cloudflare and this server uses a Cloudflare origin
-# certificate, kept in ./secrets on the server. It is valid for years and never needs renewing.
-# Use it with CLIPVAULT_STUDIO_CADDYFILE=Caddyfile.origin in .env, and SSL/TLS mode "Full (strict)" in Cloudflare.
+# ClipVault Studio behind Cloudflare (orange cloud on), with Caddy on the
+# server presenting a Cloudflare origin certificate for the second leg.
+#
+# Setup, once:
+#   1. Put the origin certificate and key in ./secrets on the server.
+#      They stay valid for years, so there is nothing to renew.
+#   2. Set CLIPVAULT_STUDIO_CADDYFILE=Caddyfile.origin in .env.
+#   3. In Cloudflare, set SSL/TLS mode to "Full (strict)".
+#
+# One trap to know about: Cloudflare caps uploads on proxied hostnames
+# (100 MB on the free plan) and no setting here can raise that. Very large
+# videos need a hostname that bypasses the orange cloud.
 {$CLIPVAULT_STUDIO_DOMAIN} {
 	tls /secrets/cloudflare-origin.crt /secrets/cloudflare-origin.key
 	encode zstd gzip
-	@upload path /api/upload /api/upload/*
-	request_body @upload {
+
+	@video_upload path /api/upload /api/upload/*
+	request_body @video_upload {
 		max_size 2200MB
 	}
-	@small not path /api/upload /api/upload/*
-	request_body @small {
+
+	@everything_else not path /api/upload /api/upload/*
+	request_body @everything_else {
 		max_size 1MB
 	}
-	# while the app restarts (a deploy, a settings change), requests wait for it instead of failing
+
+	# While the app restarts (deploy, settings change), requests queue
+	# briefly and are retried rather than failing.
 	reverse_proxy app:8765 {
 		lb_try_duration 45s
 		lb_try_interval 250ms

@@ -1,9 +1,16 @@
-# ClipVault Studio behind a Traefik that already runs on the server and serves other sites.
+# For a server where Traefik already fronts other sites.
 #
-# Use it by adding this line to .env on the server (and leaving COMPOSE_PROFILES=own-https out):
+# Turn it on from .env (and leave COMPOSE_PROFILES=own-https out):
 #   COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.traefik.yml
 #
-# Traefik finds ClipVault Studio through these labels, on the network it shares with its other sites, and handles HTTPS.
+# Traefik discovers the app from the labels below, on the Docker network it
+# shares with its other sites, and terminates HTTPS itself.
+#
+# Upload note: Traefik's entrypoint read timeout defaults to 60 seconds,
+# which cuts long video uploads even though every label here is right.
+# That knob lives in Traefik's own static config, not in labels — set
+# entryPoints.<name>.transport.respondingTimeouts.readTimeout to 0 (or a
+# large value) there if uploads die at about a minute.
 services:
   app:
     networks: [default, proxy]
