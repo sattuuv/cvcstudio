@@ -10,7 +10,7 @@ environment:
 * ``CLIPVAULT_STUDIO_ASR_PORT`` -- listen port (default 9000).
 * ``CLIPVAULT_STUDIO_ASR_BATCH`` -- pieces decoded together (default 16).
 * ``CLIPVAULT_STUDIO_ASR_LANGS`` -- languages with local models, e.g.
-  ``"en,ar"`` (default ``"en"``).  Other languages get a 409 so the main
+  ``"en,ar,hi"`` (default ``"en"``).  Other languages get a 409 so the main
   server decodes them itself rather than with the wrong model.
 * ``CLIPVAULT_STUDIO_ASR_PROVIDER`` -- ``cuda`` on a graphics card.
 

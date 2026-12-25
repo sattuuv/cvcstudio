@@ -1,10 +1,12 @@
-"""Extra speech languages (Arabic first) and the rules around their models.
+"""Extra speech languages (Arabic, then Hindi) and the rules around their models.
 
 Covers: a model is only fetched when somebody asks, a download whose
 fingerprint does not match is refused and cleaned up, models in use cannot
-be removed, language choices stick to videos and creators, Arabic words are
-joined and romanised correctly, and a second transcription machine is never
-allowed to answer Arabic audio with the English model. Downloads are faked.
+be removed, language choices stick to videos and creators, Arabic and Hindi
+words are joined and romanised correctly, Hindi's two-file CTC model is
+fetched, checked and loaded as a CTC model, and a second transcription
+machine is never allowed to answer Arabic or Hindi audio with the English
+model. Downloads are faked.
 """
 import hashlib
 import io
@@ -63,15 +65,32 @@ class DownloadAnswer(io.BytesIO):
         super().__init__(data)
         self.headers = {"Content-Length": str(len(data))}
 
+HI_MODEL_BYTES = b'hindi-model'
+HI_TOKENS_BYTES = b'hindi-tokens'
+
 def stub_open(url, timeout=None, context=None):
     download_urls.append(url)
+    if url == config.ASR_MODEL_HI_TOKENS_URL:
+        return DownloadAnswer(HI_TOKENS_BYTES)
     language = next((k for k, model_row in fetch_model.MODELS.items() if model_row[2] == url))
-    return DownloadAnswer(ARCHIVE_BYTES[language] + (
-        b'changed' if language in tampered_langs else b''))
+    body = HI_MODEL_BYTES if language == "hi" else ARCHIVE_BYTES[language]
+    return DownloadAnswer(body + (b'changed' if language in tampered_langs else b''))
 
 
 # The model catalogue: separate folders, pinned address and fingerprint.
-verify("English and Arabic are known", sorted(fetch_model.MODELS), ["ar", "en"])
+verify("English, Arabic and Hindi are known", sorted(fetch_model.MODELS), ["ar", "en", "hi"])
+verify("Hindi is a CTC model, English and Arabic are transducers",
+    [fetch_model.kind(k) for k in ("en", "ar", "hi")],
+    ["transducer", "transducer", "nemo_ctc"])
+verify("Hindi's addresses name one fixed version of the files, not the latest",
+    (fetch_model.MODELS["hi"][2], config.ASR_MODEL_HI_TOKENS_URL),
+    lambda urls: all("/resolve/main/" not in u and re.search("/resolve/[0-9a-f]{40}/", u)
+                     for u in urls))
+verify("Hindi's fingerprints are known, so both files are checked",
+    (fetch_model.MODELS["hi"][5], config.ASR_MODEL_HI_TOKENS_SHA256),
+    lambda hs: all(re.fullmatch("[0-9a-f]{64}", h) for h in hs))
+verify("Hindi's credit names AI4Bharat and its licence",
+    fetch_model.MODELS["hi"][4], lambda c: "AI4Bharat" in c and "MIT" in c)
 verify("Arabic is downloaded from its own address, not English's",
     fetch_model.MODELS["ar"][2] != fetch_model.MODELS["en"][2], True)
 verify("Arabic's address names one fixed version of the file, not the latest",
@@ -87,7 +106,10 @@ verify(
     "a mirror set with CLIPVAULT_STUDIO_ASR_MODEL_AR_URL is used, and still checked against the same fingerprint",
     mirror_output, ["https://mirror.example/ar.tar.bz2", fetch_model.MODELS["ar"][5]])
 saved_ar_row = fetch_model.MODELS["ar"]
-fetch_model.MODELS["ar"] = saved_ar_row[:5] + (hashlib.sha256(ARCHIVE_BYTES["ar"]).hexdigest(),)
+fetch_model.MODELS["ar"] = saved_ar_row[:5] + (hashlib.sha256(ARCHIVE_BYTES["ar"]).hexdigest(),) + saved_ar_row[6:]
+saved_hi_row = fetch_model.MODELS["hi"]
+fetch_model.MODELS["hi"] = saved_hi_row[:5] + (hashlib.sha256(HI_MODEL_BYTES).hexdigest(),) + saved_hi_row[6:]
+config.ASR_MODEL_HI_TOKENS_SHA256 = hashlib.sha256(HI_TOKENS_BYTES).hexdigest()
 fetch_model.urllib.request.urlopen = stub_open
 verify("each language has its own folder", fetch_model.folder("ar") != fetch_model.folder("en"),
     True)
@@ -114,9 +136,9 @@ response = client.get("/api/speech").json()["models"]
 
 # The Speech models routes: list, download, remove -- with the
 # fingerprint check refusing a tampered file.
-verify("the page lists both languages with their size", [(model_row["lang"], model_row["state"],
+verify("the page lists every language with its size", [(model_row["lang"], model_row["state"],
     model_row["size_mb"] > 0) for model_row in response], [("en", "missing", True), ("ar",
-    "missing", True)])
+    "missing", True), ("hi", "missing", True)])
 verify("an unknown language is refused", client.post("/api/speech/xx",
     headers=ORIGIN_HEADER).status_code, 400)
 verify("another website cannot start a download", client.post("/api/speech/ar",
@@ -165,11 +187,77 @@ transcribe._pool("ar").made -= 1
 verify("Arabic can be removed when nothing uses it", (client.delete("/api/speech/ar",
     headers=ORIGIN_HEADER).status_code, fetch_model.folder("ar").exists()), (200, False))
 
+# Hindi: the same opt-in rules, but the model arrives as two plain files
+# (network + word list), each fingerprint-checked, and loads as CTC.
+download_urls.clear()
+try:
+    fetch_model.ensure("hi", start=False)
+    message = ""
+except RuntimeError as e:
+    message = str(e)
+verify("a video needing Hindi says what to do instead of downloading",
+    ("Hindi" in message and "Speech models" in message, download_urls), (True, []))
+tampered_langs.add("hi")
+try:
+    fetch_model.ensure("hi")
+    message = ""
+except RuntimeError as e:
+    message = str(e)
+verify("a Hindi file with the wrong fingerprint is refused and nothing is left behind",
+    ("not the one it expects" in message, fetch_model.ready("hi"),
+     sorted((entry.name for entry in config.MODELS_DIR.iterdir()))), (True, False, []))
+tampered_langs.clear()
+download_urls.clear()
+verify("the owner can start the Hindi download", client.post("/api/speech/hi",
+    headers=ORIGIN_HEADER).status_code, 200)
+for _ in range(100):
+    if fetch_model.status("hi") == "ready":
+        break
+    time.sleep(0.05)
+verify("Hindi arrives whole, in its own folder, as model + word list",
+    (fetch_model.ready("hi"),
+     sorted((entry.name for entry in fetch_model.folder("hi").iterdir())),
+     len(download_urls)),
+    (True, ["model.int8.onnx", "tokens.txt"], 2))
+verify("the status tells every page Hindi is ready",
+    client.get("/api/status").json()["speech"]["hi"]["state"], "ready")
+ctc_calls = []
+class FakeRecognizer:
+    @staticmethod
+    def from_nemo_ctc(**kwargs):
+        ctc_calls.append(kwargs)
+        return "hindi-recognizer"
+    @staticmethod
+    def from_transducer(**kwargs):
+        ctc_calls.append({"transducer": kwargs})
+        return "transducer-recognizer"
+saved_sherpa = transcribe._sherpa
+transcribe._sherpa = lambda: type("FakeSherpa", (), {"OfflineRecognizer": FakeRecognizer})
+try:
+    made = transcribe._new("hi")
+finally:
+    transcribe._sherpa = saved_sherpa
+verify("Hindi loads through the CTC loader, with its own files",
+    (made, ctc_calls[0]["model"].endswith("model.int8.onnx"),
+     ctc_calls[0]["tokens"].endswith("tokens.txt"), ctc_calls[0]["sample_rate"]),
+    ("hindi-recognizer", True, True, 16000))
+verify("Hindi can be removed when nothing uses it", (client.delete("/api/speech/hi",
+    headers=ORIGIN_HEADER).status_code, fetch_model.folder("hi").exists()), (200, False))
+try:
+    transcribe._new("hi")
+    message = ""
+except RuntimeError as e:
+    message = str(e)
+verify("...and needing it afterwards says what to do, without downloading",
+    "Speech models" in message, True)
+
 # Language choice per video and per creator.
 verify("a video can be marked as Arabic", jobs.clean_options({"lang": "ar"}), {"lang": "ar"})
+verify("a video can be marked as Hindi", jobs.clean_options({"lang": "hi"}), {"lang": "hi"})
 verify("an unknown language becomes English", jobs.clean_options({"lang": "xx"}), {"lang": "en"})
 verify("videos are English unless chosen", jobs.DEFAULTS["lang"], "en")
 verify("a creator can speak Arabic", creators._clean({"lang": "ar"}), {"lang": "ar"})
+verify("a creator can speak Hindi", creators._clean({"lang": "hi"}), {"lang": "hi"})
 verify("...but not a made-up language", creators._clean({"lang": "<b>"}), {"lang": "en"})
 response = client.post("/api/creators", json={"name": "Arabic speaker"}, headers=ORIGIN_HEADER)
 creator_id = response.json()["id"]
@@ -206,6 +294,36 @@ verify("an Arabic transcript gets the note", brain.ARABIC_NOTE in brain._rules(1
     arabic_transcript), True)
 verify("an English one does not", brain.ARABIC_NOTE in brain._rules(15, 60,
     "[1] hello and welcome back " * 5), False)
+hindi_pieces = [" नम", "स्ते", " दो", "स्तों", " आज", " हम", " हिं", "दी", " में", " बात", " कर", " रहे", " हैं"]
+hindi_words = transcribe._words(hindi_pieces,
+    [0.1 * i for i in range(len(hindi_pieces))], 0, 32000)
+verify("Hindi pieces (space-marked) join into timed Devanagari words",
+    ([word["w"] for word in hindi_words], hindi_words[0]["s"] < hindi_words[-1]["s"]),
+    (["नमस्ते", "दोस्तों", "आज", "हम", "हिंदी", "में", "बात", "कर", "रहे", "हैं"], True))
+verify("Hindi caption words come out in Roman letters, timings kept",
+    [(word["w"], word["s"]) for word in roman.words(hindi_words)][:3],
+    [("namaste", hindi_words[0]["s"]), ("doston", hindi_words[1]["s"]),
+     ("aaj", hindi_words[2]["s"])])
+# The whole transcribe() path (pieces -> words -> timings), with the model
+# faked: this is the contract every language, Hindi included, must keep.
+saved_decode_pieces, saved_take_now = transcribe.decode_pieces, transcribe._take_now
+transcribe._take_now = lambda lang="en": object()
+transcribe.decode_pieces = lambda pieces, rec=None, lang="en": [
+    (hindi_pieces, [0.1 * i for i in range(len(hindi_pieces))]) for _ in pieces]
+try:
+    heard = transcribe.transcribe(
+        transcribe.np.full(32000, 8000, dtype="int16"), lang="hi")
+finally:
+    transcribe.decode_pieces, transcribe._take_now = saved_decode_pieces, saved_take_now
+verify("transcribe() returns timed Hindi words end to end",
+    ([word["w"] for word in heard],
+     all(word["e"] > word["s"] for word in heard)),
+    ([word["w"] for word in hindi_words], True))
+hindi_transcript = "[1] " + "नमस्ते दोस्तों आज हम हिंदी में बात कर रहे हैं वीडियो " * 3
+verify("a Hindi transcript gets the Devanagari note",
+    brain.HINDI_NOTE in brain._rules(15, 60, hindi_transcript), True)
+verify("...and an English one does not get it",
+    brain.HINDI_NOTE in brain._rules(15, 60, "[1] hello and welcome back " * 5), False)
 
 class RemoteReply:
 
@@ -244,6 +362,16 @@ except transcribe.RemoteLacks:
 verify("a machine without the Arabic model says so", got, "refused")
 httpx.post = lambda *a, **k: RemoteReply(200, dict(old_reply, lang="ar"))
 verify("a machine with the Arabic model is used", transcribe._decode_remote(audio_piece, "ar"),
+    [(["▁hi"], [0.0])])
+httpx.post = lambda *a, **k: RemoteReply(200, old_reply)
+try:
+    transcribe._decode_remote(audio_piece, "hi")
+    got = "used"
+except transcribe.RemoteLacks:
+    got = "refused"
+verify("an older machine's English answer is not used for Hindi", got, "refused")
+httpx.post = lambda *a, **k: RemoteReply(200, dict(old_reply, lang="hi"))
+verify("a machine with the Hindi model is used", transcribe._decode_remote(audio_piece, "hi"),
     [(["▁hi"], [0.0])])
 httpx.post = saved_httpx_post
 print("ALL PASSED" if not problems else f'{len(problems)} failed')

@@ -242,6 +242,28 @@ ASR_MODEL_AR_SHA256 = (
     env("CLIPVAULT_STUDIO_ASR_MODEL_AR_SHA256")
     or "033ac7d886b3a4f04f66f3b8959456d7f4aa28ad4dae9da96a9cc716448efff9"
 ).strip().lower()
+# Hindi uses AI4Bharat's IndicConformer (MIT licence), the CTC branch
+# exported for sherpa-onnx and int8-quantised by the community
+# (ngiftsun/indicconformer-hi-int8-sherpa, CC-BY-4.0 repackaging; the
+# MatMul-only int8 build, which keeps Hinglish accuracy where the
+# all-int8 build drops words). It is not a transducer like English and
+# Arabic: one model file plus its word list, fetched as two files, each
+# from a fixed revision and checked against its SHA-256 fingerprint
+# before use, exactly like the Arabic archive. Mirrors set through the
+# *_URL variables must hold the very same files.
+ASR_MODEL_HI = env("CLIPVAULT_STUDIO_ASR_MODEL_HI", "sherpa-onnx-indicconformer-hi-ctc-int8")
+_HI_BASE = ("https://huggingface.co/ngiftsun/indicconformer-hi-int8-sherpa/resolve/"
+            "7c3806fe01eb9b50784f09fe22cfeabf642c218e/")
+ASR_MODEL_HI_URL = env("CLIPVAULT_STUDIO_ASR_MODEL_HI_URL") or (_HI_BASE + "model.int8-matmul.onnx")
+ASR_MODEL_HI_TOKENS_URL = env("CLIPVAULT_STUDIO_ASR_MODEL_HI_TOKENS_URL") or (_HI_BASE + "tokens.txt")
+ASR_MODEL_HI_SHA256 = (
+    env("CLIPVAULT_STUDIO_ASR_MODEL_HI_SHA256")
+    or "0782be8f731c97cb212d5416390e5c8129afec56ae0b2a785cb641cb13d12575"
+).strip().lower()
+ASR_MODEL_HI_TOKENS_SHA256 = (
+    env("CLIPVAULT_STUDIO_ASR_MODEL_HI_TOKENS_SHA256")
+    or "ee60967630213f31951817ac8b402b92ec18cce80718a24a49b388e56672dfb2"
+).strip().lower()
 
 DATABASE_URL = env("DATABASE_URL") or f"sqlite:///{(DATA_DIR / 'clipvault-studio.db').as_posix()}"
 

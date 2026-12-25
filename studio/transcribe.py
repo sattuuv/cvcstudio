@@ -3,7 +3,10 @@
 English runs on Parakeet 0.6b; every other spoken language has its own
 model (see ``MODELS`` in fetch_model.py), because caption accuracy is a
 per-language property -- a model that hears English well can still
-mangle Arabic, and captions in the wrong language are worse than none.
+mangle Arabic or Hindi, and captions in the wrong language are worse
+than none. Hindi's model is a CTC network rather than a transducer, but
+it answers with the same timed word pieces, so everything after loading
+is shared.
 Each language keeps its own copies of its model in memory; one that has
 not been used for a while is put away to free the memory (English
 stays, since it is the common case).
@@ -243,6 +246,22 @@ def _new(lang: str = fetch_model.DEFAULT):
     sherpa_onnx = _sherpa()
     fetch_model.ensure(lang, start=lang == fetch_model.DEFAULT)
     folder = fetch_model.folder(lang)
+    if fetch_model.kind(lang) == "nemo_ctc":
+        model = folder / "model.int8.onnx"
+        if not model.is_file():
+            found = sorted(folder.glob("model*.onnx"))
+            if not found:
+                raise FileNotFoundError(f"No speech model files in {folder}")
+            model = found[0]
+        return sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
+            model=str(model),
+            tokens=str(folder / "tokens.txt"),
+            num_threads=THREADS,
+            sample_rate=16000,
+            feature_dim=80,
+            decoding_method="greedy_search",
+            provider=PROVIDER,
+        )
     return sherpa_onnx.OfflineRecognizer.from_transducer(
         **_model_files(folder),
         tokens=str(folder / "tokens.txt"),
@@ -546,11 +565,12 @@ def transcribe(audio: np.ndarray, on_progress=None, lang: str = fetch_model.DEFA
         results = [decode(group) for group in groups]
 
     words = []
-    for piece_words in results:
-        for word in piece_words:
-            if words and words[-1]["w"] == word["w"] and words[-1]["s"] == word["s"]:
-                continue  # the model sometimes repeats a word at the same moment
-            words.append(word)
+    for group_words in results:
+        for piece_words in group_words:
+            for word in piece_words:
+                if words and words[-1]["w"] == word["w"] and words[-1]["s"] == word["s"]:
+                    continue  # the model sometimes repeats a word at the same moment
+                words.append(word)
     # A word lasts until the next one starts, capped so pauses stay pauses.
     for index, word in enumerate(words):
         following = words[index + 1]["s"] if index + 1 < len(words) else word["e"] + 0.4

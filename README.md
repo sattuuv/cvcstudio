@@ -13,6 +13,10 @@ highlights can be clipped while the stream is still running.
 
 ## What you get
 
+- **English, Arabic and Hindi speech.** English is built in; add Arabic or Hindi in
+  Settings → Speech models (one download each), then pick the spoken language per video or
+  per creator. Hindi captions are written in Roman letters (Hinglish), timed word by word.
+  The Hindi model is AI4Bharat's IndicConformer (MIT licence), running on your own machine.
 - **Clips from recordings.** Link or upload; every suggestion comes back as a rendered clip you
   can trim, restyle and re-caption before anything is posted. Nothing publishes itself unless
   you turn auto-posting on for a creator.
@@ -20,6 +24,10 @@ highlights can be clipped while the stream is still running.
   is checked against its brief before posting (missing hashtags, length, captions off, posting
   the same clip twice). Downloading clips as a zip gives an export pack: the video, its
   captions as an `.srt` file, its post text as `.txt`, and a `manifest.csv` for the bundle.
+- **Tighten, review first.** A clip's window can find its long pauses and filler words
+  ("um", "uh", "matlab" — your list, your minimum pause). Every proposed cut is listed with
+  its time and what it saves; tick the ones you want and a tightened copy is made beside the
+  original, captions in sync. Nothing is ever cut without your tick, and the original stays.
 - **Clips from live streams.** Loudness, chat activity and the running transcript decide when to
   look closer. See [GAMING.md](GAMING.md) for how game streams are handled.
 - **A workspace per creator.** Each creator carries their own channels, clip settings, posting
@@ -40,7 +48,7 @@ Open source means the code is free, not that running it is. Honestly:
 | Piece | Cost |
 |---|---|
 | This software | ₹0 / $0, MIT licence |
-| Speech-to-text | ₹0 — runs locally on CPU; the English model (~480 MB) downloads once on first start |
+| Speech-to-text | ₹0 — runs locally on CPU; the English model (~480 MB) downloads once on first start, Arabic (~107 MB) and Hindi (~198 MB) only when you add them in Settings → Speech models |
 | Clip picking | Whatever your AI provider charges for transcript text, or ₹0 with a local Ollama model |
 | The machine | Your own computer, or a small Linux server for one person; several users want 8+ cores, 16 GB RAM, 200+ GB disk |
 | Your time | Installing and updating are yours. The troubleshooting list below covers the usual traps |

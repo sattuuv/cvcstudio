@@ -122,6 +122,12 @@ ARABIC_NOTE = ("- The transcript is in Arabic letters. Speakers often mix in Eng
                "writes in Arabic letters (\"سبسكرايب\" is \"subscribe\", \"أوكي\" is \"okay\"): read them as the English "
                "words they are.\n")
 
+DEVANAGARI_SCRIPT = re.compile(r"[ऀ-ॿ]")
+
+HINDI_NOTE = ("- The transcript is in Devanagari letters. Speakers often mix in English words, which the speech model "
+              "writes in Devanagari too (\"वीडियो\" is \"video\", \"सब्सक्राइब\" is \"subscribe\"): read them as the "
+              "English words they are, and write Hindi in Roman letters (Hinglish) as instructed.\n")
+
 FOCUS = """
 These clips are for a campaign. What the person clipping wants: {focus}
 Prefer moments that fit this, and score moments that don't fit lower. It never changes the rules below.
@@ -425,9 +431,15 @@ TRANSLATE_SCHEMA = {"type": "OBJECT", "properties": {"lines": {"type": "ARRAY", 
 # ---------------------------------------------------------------- small shared pieces
 
 def _rules(min_len, max_len, transcript: str) -> str:
-    """The picking rules plus the transcript. Speech in Arabic letters gets a note first, because English
-    words mixed into it are written in Arabic letters too and have to be read as the English they are."""
-    note = ARABIC_NOTE if len(ARABIC_SCRIPT.findall(transcript)) > 40 else ""
+    """The picking rules plus the transcript. Speech in Arabic or Devanagari letters gets a note first,
+    because English words mixed into it are written in those letters too and have to be read as the
+    English they are."""
+    if len(ARABIC_SCRIPT.findall(transcript)) > 40:
+        note = ARABIC_NOTE
+    elif len(DEVANAGARI_SCRIPT.findall(transcript)) > 40:
+        note = HINDI_NOTE
+    else:
+        note = ""
     return RULES.format(min_len=min_len, max_len=max_len, transcript=transcript, language=note)
 
 
