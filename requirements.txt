@@ -1,16 +1,31 @@
+# ClipVault Studio's Python dependencies, pinned exactly.
+# Pins are deliberate: the speech and video pieces break quietly when a
+# library changes under them, so upgrades are tested, not floated.
+# ffmpeg is also required, but it is a system program, not a pip package.
+
+# Web server and HTTP client
 fastapi==0.162.5
+uvicorn==0.54.0
 httpx==0.28.1
-numpy==2.2.6
+python-multipart==0.0.32
+
+# Data: SQLite by default, PostgreSQL when DATABASE_URL is set
+SQLAlchemy==2.0.57
 psycopg==3.3.9
 psycopg-binary==3.3.9
-python-multipart==0.0.32
+
+# Speech to text and audio maths (models download separately)
 sherpa-onnx==2.0.1
 soundfile==0.14.0
-SQLAlchemy==2.0.57
-uvicorn==0.54.0
-# Python 3.11 and newer get the newest yt-dlp with its YouTube signature scripts (yt-dlp-ejs); 2026.10.26 needs
-# Python 3.11, so older setups stay on the previous one
+numpy==2.2.6
+
+# Downloading videos. Python 3.11+ gets the newest yt-dlp with its
+# YouTube signature scripts (yt-dlp-ejs); that release needs 3.11, so
+# older Pythons stay on the previous yt-dlp.
 yt-dlp==2026.10.21; python_version < "3.11"
 yt-dlp[default]==2026.10.26; python_version >= "3.11"
+
+# Images and captions; opencv only finds a streamer's facecam (YuNet)
+# and ClipVault Studio works without it
 pillow==11.3.0
-opencv-python-headless==4.12.0.88   # finding a streamer's facecam (YuNet); ClipVault Studio works without it
+opencv-python-headless==4.12.0.88
