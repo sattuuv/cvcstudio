@@ -1,5 +1,14 @@
+# Text files use LF endings everywhere, so a Windows checkout does not
+# rewrite every line. Media, fonts and model files are binary: git must
+# never try line-ending conversion on them, which would corrupt them.
 * text=auto eol=lf
 *.ttf binary
 *.mp4 binary
+*.mp3 binary
 *.jpg binary
+*.jpeg binary
 *.png binary
+*.webp binary
+*.ico binary
+*.onnx binary
+*.woff2 binary

@@ -1,6 +1,10 @@
-# Studio library
+# Music and sound credits
 
-Every file here is CC0 (public domain): free to use, change and sell, no credit needed. We credit them anyway.
+Everything in this folder is CC0 (public domain): it may be used, changed
+and sold with no credit required. The creators are credited below anyway,
+with a link to each track's source page, so anyone can check the licence
+or find more of their work. If you add a file here, add its credit in the
+same style and keep `library.json` in step.
 
 ## Music (OpenGameArt.org)
 - Happy clappy: by owlishmedia, https://opengameart.org/content/happy-clappy-loop

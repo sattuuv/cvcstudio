@@ -1,3 +1,7 @@
+# Kept out of the Docker image: secrets and user data must never be
+# baked into an image layer, and tests/docs only slow the build.
+# (Markdown is excluded wholesale, so nothing in the image may read a
+# .md file at runtime.)
 .env
 secrets
 data

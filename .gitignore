@@ -1,4 +1,8 @@
-# ---- never publish: settings, keys and anything users made
+# Never publish: settings, keys, and anything users made.
+# The .env family is ignored as a whole, with the committed example
+# file as the one exception — a rule naming only ".env" would miss
+# ".env.local" and friends. Note an ignore rule does nothing for a
+# file git already tracks; if a secret was ever committed, rotate it.
 .env
 .env.*
 !.env.example
@@ -15,7 +19,7 @@ storage.json
 *.sqlite*
 *.log
 
-# ---- this computer only
+# This computer only: editor and agent scratch files
 .claude/
 CLAUDE.local.md
 .vscode/
@@ -24,7 +28,7 @@ CLAUDE.local.md
 Thumbs.db
 .DS_Store
 
-# ---- Python
+# Python build and environment leftovers
 __pycache__/
 *.py[cod]
 .venv/
