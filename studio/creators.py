@@ -206,7 +206,7 @@ def channel_link(url: str) -> str:
 def _clamped_int(value, lo, hi, fallback):
     try:
         return max(lo, min(hi, int(float(value))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # 1e999 arrives as infinity
         return fallback
 
 
@@ -699,7 +699,7 @@ def _clean(data: dict) -> dict:
 
         if key in NUMERIC:
             lo, hi = NUMERIC[key]
-            value = max(lo, min(hi, int(float(value))))
+            value = _clamped_int(value, lo, hi, lo)
         elif key in ("auto_watch", "autopost", "ai_only_on_spike", "live_review"):
             value = bool(value)
         elif key == "channels":
@@ -715,7 +715,11 @@ def _clean(data: dict) -> dict:
         elif key == "description_text":
             value = clean_description(value)
         elif key == "rate_per_1k":
-            value = max(0.0, min(1000.0, float(value or 0)))
+            try:
+                rate = float(value or 0)
+            except (TypeError, ValueError, OverflowError):
+                rate = 0.0
+            value = max(0.0, min(1000.0, rate)) if rate == rate and abs(rate) != float("inf") else 0.0
         elif key == "decide_mode":
             value = value if value in ("both", "either") else "both"
         elif key == "privacy":

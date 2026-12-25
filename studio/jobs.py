@@ -258,7 +258,8 @@ def job_dir(jid) -> Path:
 
 
 HIDDEN = ("dir", "user", "source_path", "recover", "live_state")
-_CLIP_HIDDEN = ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for", "layers")
+_CLIP_HIDDEN = ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for", "layers",
+                "given_up")
 
 
 def _queue_words(ahead, held):
@@ -1316,6 +1317,7 @@ def _listen_first(job, clip, src, off, words) -> bool:
 
 def _render_one(job, clip, words):
     d = Path(job["dir"])
+    clip.pop("given_up", None)      # a fresh making: an old timeout no longer applies
     clip["status"] = "rendering"
     save(job)
     if can_cut(job, clip):               # just a new start or end inside what was drawn: cut, nothing drawn again
@@ -1460,6 +1462,20 @@ def _render_one(job, clip, words):
             out = render.render_clip(src, d / "clips", clip["id"], local, near, job["width"], job["height"], extras=extras)
             if clip.get("full"):           # an older wider drawing no longer matches: gone
                 (d / "clips" / clip.pop("full")["file"]).unlink(missing_ok=True)
+        if clip.get("given_up"):
+            # It was already given up on for taking too long and the person
+            # was told so: finishing late must not flip it to done or post it.
+            clip.update(status="error",
+                        error="This clip took too long and was stopped. "
+                              "Open it and press Save and re-make to try again.")
+            save(job)
+            return
+        if job.get("cancel_asked") and not clip.get("version"):
+            # The video was cancelled while this clip was being made: it is
+            # dropped like the rest, and never reaches auto-posting.
+            clip.update(status="dropped", error=None)
+            save(job)
+            return
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
         post = {k: clip[k] for k in ("title", "description", "hashtags", "hook", "start", "end", "score")}
         (d / "clips" / f"{clip['id']}.json").write_text(json.dumps(post, indent=1), encoding="utf-8")
@@ -1497,14 +1513,23 @@ def _wait_for_clips(job, futures, began, workers):
         still = []
         for future, clip in pending:
             if future.done():
-                future.result()
+                try:
+                    future.result()
+                except Exception:  # noqa: BLE001 - one clip's escape must not sink the video
+                    traceback.print_exc()
+                    if clip.get("status") in ("queued", "rendering"):
+                        clip.update(status="error",
+                                    error="This clip could not be made. Open it and try again.")
+                        save(job)
                 continue
             started = began.get(clip["id"])
             too_long = started and time.time() - started > CLIP_MINUTES * 60
             never_started = not started and given_up >= workers
             if too_long or never_started:
                 given_up += 1
-                clip.update(status="error", error=late)
+                # Marked so the thread, if it ever finishes, cannot flip
+                # this clip back to done or send it to auto-posting.
+                clip.update(status="error", error=late, given_up=True)
                 creators.log(job["creator"],
                              f"Clip stopped after {CLIP_MINUTES:g} minutes: "
                              f"{clip.get('title') or clip.get('hook') or clip['id']}")
@@ -2117,6 +2142,9 @@ def _run_job(job):
 
     def make(clip, words_now):
         began[clip["id"]] = time.time()
+        if job.get("cancel_asked"):
+            clip.update(status="dropped", error=None)
+            return
         if src["type"] == "url" and (pieces or not whole_video()):
             _fetch_piece(job, clip, audio)
         if clip["status"] != "error" and clip.get("captions", True) and yt_model:
@@ -2372,18 +2400,29 @@ def _worker(quick_only=False):
             else:
                 _remake_clip(job, cid)
         except Cancelled:
-            for clip in job["clips"]:
-                if clip.get("status") in ("queued", "rendering"):
-                    clip.update(status="dropped", error=None)
-            _set(job, status="error", error=CANCELLED, stage="Cancelled", _final=True)
-        except Exception as e:  # noqa: BLE001
-            (Path(job["dir"]) / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
-            if kind == "job":
+            # Even the tidying-up can fail (a full disk): the worker itself
+            # must survive it, or the queue stalls silently until a restart.
+            try:
                 for clip in job["clips"]:
                     if clip.get("status") in ("queued", "rendering"):
-                        clip.update(status="error", error="The video stopped before this clip was made.")
-                _set(job, status="error", error=safe.friendly(e), stage="Stopped")
-                creators.log(job["creator"], f"Video failed: {safe.friendly(e)[:200]}")
+                        clip.update(status="dropped", error=None)
+                _set(job, status="error", error=CANCELLED, stage="Cancelled", _final=True)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        except Exception as e:  # noqa: BLE001
+            try:
+                (Path(job["dir"]) / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
+            except Exception:  # noqa: BLE001 - the log is a nicety; the worker is not
+                traceback.print_exc()
+            try:
+                if kind == "job":
+                    for clip in job["clips"]:
+                        if clip.get("status") in ("queued", "rendering"):
+                            clip.update(status="error", error="The video stopped before this clip was made.")
+                    _set(job, status="error", error=safe.friendly(e), stage="Stopped")
+                    creators.log(job["creator"], f"Video failed: {safe.friendly(e)[:200]}")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
         finally:
             ctx._uid.reset(token)
             if kind == "job":

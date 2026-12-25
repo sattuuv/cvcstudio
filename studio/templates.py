@@ -247,7 +247,7 @@ def _num(value, lo, hi, fallback):
     """Round ``value`` to an int clamped into [lo, hi]."""
     try:
         return max(lo, min(hi, int(round(float(value)))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # 1e999 arrives as infinity
         return fallback
 
 

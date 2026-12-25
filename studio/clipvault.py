@@ -79,6 +79,30 @@ def _is_active(c: dict) -> bool:
     return bool(value)
 
 
+def _safe_url(value) -> str:
+    """An https address from the API, or "". Anything else -- a
+    ``javascript:`` link above all -- never reaches the page, where it
+    would run in the Studio's own origin when clicked."""
+    from urllib.parse import urlparse
+    text = _text(value)
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return ""
+    return text if parsed.scheme == "https" and parsed.hostname else ""
+
+
+def _pic(value, width: int):
+    """A campaign picture through this server's own picture address (the
+    page's policy only shows pictures from its own address, so a hotlinked
+    one is simply blocked), or None when the host is not one we fetch from."""
+    url = _safe_url(value)
+    if not url:
+        return None
+    from . import discover
+    return discover.pic(url, width) or None
+
+
 def _normalise(c: dict) -> dict:
     """One campaign, in the exact shape the Campaigns page expects.
 
@@ -100,10 +124,9 @@ def _normalise(c: dict) -> dict:
         "budget_left": budget_left,
         "min_views": int(_number(c.get("min_views") or c.get("minViews"), 0)),
         "is_active": _is_active(c),
-        "logo_url": _text(c.get("logo_url"), c.get("logoUrl")) or None,
-        "thumbnail_url": _text(
-            c.get("thumbnail_url"), c.get("thumbnailUrl")) or None,
-        "url": _text(c.get("url")) or f"{SITE}/dashboard/campaigns/{cid}",
+        "logo_url": _pic(c.get("logo_url") or c.get("logoUrl"), 160),
+        "thumbnail_url": _pic(c.get("thumbnail_url") or c.get("thumbnailUrl"), 640),
+        "url": _safe_url(c.get("url")) or f"{SITE}/dashboard/campaigns/{cid}",
     }
 
 
