@@ -16,6 +16,10 @@ highlights can be clipped while the stream is still running.
 - **Clips from recordings.** Link or upload; every suggestion comes back as a rendered clip you
   can trim, restyle and re-caption before anything is posted. Nothing publishes itself unless
   you turn auto-posting on for a creator.
+- **Ready to submit, not just rendered.** Each clip shows why the AI picked it. A campaign clip
+  is checked against its brief before posting (missing hashtags, length, captions off, posting
+  the same clip twice). Downloading clips as a zip gives an export pack: the video, its
+  captions as an `.srt` file, its post text as `.txt`, and a `manifest.csv` for the bundle.
 - **Clips from live streams.** Loudness, chat activity and the running transcript decide when to
   look closer. See [GAMING.md](GAMING.md) for how game streams are handled.
 - **A workspace per creator.** Each creator carries their own channels, clip settings, posting

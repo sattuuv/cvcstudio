@@ -91,8 +91,10 @@ with ctx.as_user(owner.id):
     archive = account.zip_clips([(first_video["id"], "clip02"), (first_video["id"], "clip03"),
                                  (creator_video["id"], "clip01"), ("nope", "x")])
     member_names = zipfile.ZipFile(archive).namelist()
+    videos = [name for name in member_names if name.endswith(".mp4")]
     verify("several clips download as one zip with distinct names",
-           len(member_names) == 3 and len(set(member_names)) == 3, str(member_names))
+           len(videos) == 3 and len(set(member_names)) == len(member_names)
+           and "manifest.csv" in member_names, str(member_names))
     verify("a clip is saved under its title",
            account.clip_title_name({"title": "Kai's Epic Shootout – Got Him!", "hook": "X"}, "clip01")
            == "Kais Epic Shootout  Got Him",
