@@ -12,6 +12,9 @@ own source piece is removed only when it really is that clip's piece
 video's file. And anything that changes what a user sees calls
 ctx.bump(), so their open page notices on its next poll.
 """
+import csv
+import io
+import secrets
 import shutil
 import time
 import zipfile
@@ -147,16 +150,68 @@ def clip_title_name(clip: dict, fallback: str = "clip") -> str:
     return cleaned or fallback
 
 
+def _srt_time(seconds: float) -> str:
+    ms = max(0, int(round(seconds * 1000)))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def caption_srt(job: dict, clip: dict) -> str:
+    """The clip's captions as an .srt file: the same words that are drawn
+    on it, grouped into short lines, on the clip's own clock. For posting
+    somewhere that wants captions as a file (YouTube, a campaign that
+    checks them), or fixing a name in a text editor. Empty when the clip
+    has no caption words."""
+    words = jobs.caption_words(job, clip)
+    lines, group = [], []
+    for w in words:
+        if group and (len(group) >= 6 or w["s"] - group[-1]["e"] > 0.8
+                      or group[-1]["w"].endswith((".", "?", "!"))):
+            lines.append(group)
+            group = []
+        group.append(w)
+    if group:
+        lines.append(group)
+    out = []
+    for number, group in enumerate(lines, 1):
+        start, end = group[0]["s"], max(group[-1]["e"], group[0]["s"] + 0.4)
+        out.append(f"{number}\n{_srt_time(start)} --> {_srt_time(end)}\n"
+                   + " ".join(w["w"] for w in group) + "\n")
+    return "\n".join(out)
+
+
+def post_text(job: dict, clip: dict) -> str:
+    """Everything needed to post or submit one clip by hand, as plain
+    text: title, caption, hashtags, and where in the source it came from.
+    Campaign clips are rejected for a missing hashtag or handle far more
+    often than for the clip itself, so it all travels with the video."""
+    tags = " ".join("#" + str(t).lstrip("#") for t in (clip.get("hashtags") or []))
+    rows = [("Title", clip.get("title") or clip.get("hook") or ""),
+            ("Caption", clip.get("description") or ""),
+            ("Hashtags", tags),
+            ("Hook on the clip", clip.get("hook") or ""),
+            ("Score", clip.get("score") or ""),
+            ("Why this moment", clip.get("reason") or ""),
+            ("From the video", job.get("title") or (job.get("source") or {}).get("name") or ""),
+            ("Moment", f"{float(clip.get('start') or 0):.1f}s to {float(clip.get('end') or 0):.1f}s")]
+    return "\n".join(f"{label}: {value}" for label, value in rows if str(value).strip()) + "\n"
+
+
 def zip_clips(clip_ids: list, limit_gb: float = 4.0) -> Path:
     """One .zip of finished clips, for downloading many at once.
 
-    Clips are already compressed, so they are stored, not squeezed
-    again: making the file is as fast as copying. Repeated titles get
-    numbered names ("Title (2).mp4") so nothing overwrites anything.
+    Each clip travels as a small pack: the video, its captions (.srt,
+    when it has caption words) and its post text (.txt), plus one
+    manifest.csv for the whole bundle -- what a clipper handing clips to
+    a campaign or another editor actually needs. Clips are already
+    compressed, so they are stored, not squeezed again. Repeated titles
+    get numbered names ("Title (2).mp4") so nothing overwrites anything.
     Raises ValueError, in plain words, when nothing asked for is ready
     or the bundle would be too large.
     """
-    files, total, seen = [], 0, set()
+    files, packs, total, seen = [], [], 0, set()
     for jid, cid in dict.fromkeys(clip_ids):
         job = jobs.get(jid)
         clip = next((c for c in (job or {}).get("clips", [])
@@ -175,6 +230,7 @@ def zip_clips(clip_ids: list, limit_gb: float = 4.0) -> Path:
             name, number = f"{base} ({number}).mp4", number + 1
         seen.add(name.lower())
         files.append((path, name))
+        packs.append((job, clip, name))
     if not files:
         raise ValueError("None of those clips are ready to download.")
 
@@ -186,10 +242,29 @@ def zip_clips(clip_ids: list, limit_gb: float = 4.0) -> Path:
                 _remove(old)
         except OSError:
             pass
-    out = tmp / f"clips-{int(time.time() * 1000)}.zip"
+    # A random tail, not just the clock: two downloads in the same
+    # millisecond must not truncate each other.
+    out = tmp / f"clips-{int(time.time() * 1000)}-{secrets.token_hex(4)}.zip"
+    manifest = io.StringIO()
+    writer = csv.writer(manifest)
+    writer.writerow(["file", "title", "hook", "score", "why", "start_s", "end_s",
+                     "duration_s", "hashtags", "source_video"])
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as bundle:
-        for path, name in files:
+        for (path, name), (job, clip, _name) in zip(files, packs):
             bundle.write(path, name)
+            stem = name[:-len(".mp4")]
+            srt = caption_srt(job, clip)
+            if srt:
+                bundle.writestr(stem + ".srt", srt)
+            bundle.writestr(stem + ".txt", post_text(job, clip))
+            writer.writerow([name, clip.get("title") or "", clip.get("hook") or "",
+                             clip.get("score") or "", clip.get("reason") or "",
+                             clip.get("start") or 0, clip.get("end") or 0,
+                             round(float(clip.get("end") or 0) - float(clip.get("start") or 0), 1),
+                             " ".join("#" + str(t).lstrip("#")
+                                      for t in (clip.get("hashtags") or [])),
+                             job.get("title") or ""])
+        bundle.writestr("manifest.csv", manifest.getvalue())
     return out
 
 

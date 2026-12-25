@@ -1094,6 +1094,34 @@ def _drawn_words(job, clip) -> list:
     return inside(json.loads(words_file.read_text(encoding="utf-8"))) if words_file.is_file() else []
 
 
+def caption_words(job, clip) -> list:
+    """The clip's caption words on the clip's own clock (0 = its first
+    frame), as they were drawn: translated words as translated, Hindi or
+    Urdu speech in Roman letters. For the captions (.srt) download.
+    A damaged transcript gives no words, never an error."""
+    try:
+        words = _drawn_words(job, clip)
+    except Exception:  # noqa: BLE001 - a broken words file means no captions to give
+        return []
+    trans_for = clip.get("trans_for") or []
+    if trans_for[-1:] not in (["ur"], ["hi"]):
+        try:
+            words = roman.words(words)
+        except Exception:  # noqa: BLE001 - the words as they are
+            pass
+    start = float(clip.get("start") or 0)
+    out = []
+    for w in words:
+        try:
+            text = str(w.get("w") or "").strip()
+            s, e = float(w["s"]) - start, float(w["e"]) - start
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+        if text and e > 0:
+            out.append({"w": text, "s": round(max(0.0, s), 3), "e": round(max(e, s + 0.05), 3)})
+    return sorted(out, key=lambda w: w["s"])
+
+
 def _draw_layer(job, clip, progress=lambda p: None):
     """The clip's plain picture (no captions, heading or campaign extras),
     kept as ``<id>-raw.mp4`` for the Studio to draw over, with the words

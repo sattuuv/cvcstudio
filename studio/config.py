@@ -441,7 +441,7 @@ OUT_W, OUT_H, OUT_FPS = 1080, 1920, 30
 # The release people are told about: the What's new pop-up (web/index.html
 # WN_VER is the same string), the bell notice every account gets once,
 # and the "new version" note an open page shows when it is older.
-RELEASE = "2026-12-12"
+RELEASE = "2026-12-25"
 RELEASE_NOTICE = _on_only_as_one("CLIPVAULT_STUDIO_RELEASE_NOTICE")
 
 # HTTPS served by ClipVault Studio itself, without a web server in front:

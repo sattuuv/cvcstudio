@@ -1653,6 +1653,20 @@ def clips_zip(ids: str = ""):
                         background=BackgroundTask(lambda: f.unlink(missing_ok=True)))
 
 
+@app.get("/api/jobs/{jid}/clips/{cid}/captions.srt")
+def clip_captions(jid: str, cid: str):
+    """One clip's captions as an .srt file, for posting somewhere that
+    wants captions separately or fixing a name by hand."""
+    job, clip = _clip_or_404(jid, cid)
+    srt = account.caption_srt(job, clip)
+    if not srt:
+        _fail(404, "This clip has no caption words to download.")
+    return Response(srt, media_type="application/x-subrip",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{account.clip_title_name(clip, cid)}.srt"',
+                             "Cache-Control": "private, no-store"})
+
+
 @app.delete("/api/creators/{cid}")
 def delete_creator(cid: str, keep_videos: int = 0):
     _throttle("cdel:" + ctx.uid(), 30, 600)
