@@ -2935,7 +2935,11 @@ def _on_this_computer(request: Request) -> bool:
     """Is the person sitting at the computer ClipVault Studio runs on? Only
     then can a folder window be opened for them."""
     host = request.client.host if request.client else ""
-    return host in ("127.0.0.1", "::1", "localhost") \
+    # A reverse proxy on this same computer makes every visitor look local;
+    # the forwarded headers it adds are the tell, and they disqualify.
+    forwarded = any(request.headers.get(name) for name in
+                    ("x-forwarded-for", "forwarded", "x-real-ip"))
+    return host in ("127.0.0.1", "::1", "localhost") and not forwarded \
         and not config.env("CLIPVAULT_STUDIO_TRUST_PROXY")
 
 

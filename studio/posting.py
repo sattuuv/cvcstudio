@@ -41,6 +41,7 @@ import json
 import secrets
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from . import accounts, alerts, config, creators, ctx, jobs, live
@@ -375,8 +376,10 @@ def _parked_for_limit(p, message) -> bool:
 def _post(p):
     """Send one due post. Runs on its own thread, as the post's owner."""
     if p.get("platform") == "youtube" and time.time() < _yt_pause[0]:
-        p.update(due_at=_yt_pause[0] + 60)
-        _save()
+        # Parked, not posting: the status must go back to "scheduled" or
+        # the record is claimed forever -- never retried, never cancellable.
+        _park(p, _yt_pause[0] + 60,
+              "YouTube's daily upload allowance is used up. It will post after it resets.")
         return
     job = jobs.get(p["job"])
     clip = _clip_of(job, p["clip"])
@@ -426,7 +429,20 @@ def _go(p):
         with ctx.as_user(p["user"]):
             _post(p)
     except Exception:  # noqa: BLE001 - a dead post must not take the queue down with it
-        pass
+        # Never leave it claimed in silence: whether the upload reached the
+        # platform is unknown, so it is failed (not retried) with the reason
+        # on its card, exactly as a restart mid-upload is handled.
+        traceback.print_exc()
+        if p.get("status") == "posting" and not p.get("processing"):
+            p.update(status="failed",
+                     error="Posting stopped unexpectedly. Check the account "
+                           "before posting this clip again, so it does not go up twice.")
+            try:
+                _save()
+                with ctx.as_user(p["user"]):
+                    _mirror(p)
+            except Exception:  # noqa: BLE001 - the record itself is already marked
+                traceback.print_exc()
 
 
 def _run():
@@ -446,6 +462,16 @@ def _run():
                         if p["status"] != "scheduled":
                             continue
                         p["status"] = "posting"     # claimed: no other pass picks it up
+                    # The claim is written down before the upload starts, so a
+                    # crash in between cannot reload it as "scheduled" and
+                    # post the same clip a second time.
+                    try:
+                        _save()
+                    except Exception:  # noqa: BLE001 - not claimed on disk: wait, do not upload
+                        with _lock:
+                            if p["status"] == "posting" and not p.get("processing"):
+                                p["status"] = "scheduled"
+                        continue
                 threading.Thread(target=_go, args=(p,), daemon=True).start()
             except Exception:  # noqa: BLE001 - looked at again in 3 seconds
                 pass

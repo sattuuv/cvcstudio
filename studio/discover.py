@@ -182,7 +182,8 @@ def _gql(query: str, variables: dict) -> dict:
 SIZES = (160, 640)     # widths pictures are shrunk to: a logo, a cover
 # Hosts this server will pass pictures on from: the streaming platforms, plus
 # Content Rewards campaign art and YouTube thumbnails (Rising now).
-IMG_HOSTS = profiles.PIC_HOSTS + ("crusercontent.com", "i.ytimg.com")
+IMG_HOSTS = profiles.PIC_HOSTS + ("crusercontent.com", "i.ytimg.com",
+                                  "clipvaultclippings.com", "www.clipvaultclippings.com")
 MAX_SOURCE = 4_000_000
 _MAX_PIXELS = 40_000_000   # a small file can still claim enormous dimensions
 

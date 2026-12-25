@@ -81,11 +81,12 @@ record(
 )
 
 # While that pause is active, another post is deferred without an upload try.
-second = scheduled_post(id="q")
+second = scheduled_post(id="q", status="posting")   # claimed by the queue loop
 posting._post(second)
 record(
     "...and every other YouTube post waits too, without asking YouTube",
-    second["due_at"] >= posting._yt_pause[0] and second["tries"] == 0,
+    second["due_at"] >= posting._yt_pause[0] and second["tries"] == 0
+    and second["status"] == "scheduled",   # parked, never stuck in "posting"
 )
 posting._yt_pause[0] = 0
 
