@@ -259,7 +259,7 @@ def job_dir(jid) -> Path:
 
 HIDDEN = ("dir", "user", "source_path", "recover", "live_state")
 _CLIP_HIDDEN = ("src", "fixed_words", "fixed_for", "heard", "trans_words", "trans_for", "layers",
-                "given_up")
+                "given_up", "tighten_words")
 
 
 def _queue_words(ahead, held):
@@ -1119,7 +1119,18 @@ def caption_words(job, clip) -> list:
             continue
         if text and e > 0:
             out.append({"w": text, "s": round(max(0.0, s), 3), "e": round(max(e, s + 0.05), 3)})
-    return sorted(out, key=lambda w: w["s"])
+    out = sorted(out, key=lambda w: w["s"])
+    # Cuts taken out of the finished clip (Tighten, or the Studio's own
+    # cuts) move every later word earlier; the words follow, so the
+    # .srt and the export pack stay with the speech. A tightened clip
+    # carries its exact remapped words, used while its cuts are the
+    # ones that were reviewed.
+    from . import tighten
+    meta = clip.get("tighten") or {}
+    cuts = (clip.get("studio") or {}).get("cuts") or []
+    if clip.get("tighten_words") and cuts == meta.get("cuts"):
+        return [dict(w) for w in clip["tighten_words"]]
+    return tighten.remap_words(out, cuts)
 
 
 def _draw_layer(job, clip, progress=lambda p: None):
@@ -1296,6 +1307,105 @@ def studio_export(jid, cid, settings):
 
     threading.Thread(target=work, daemon=True, name=f"studio-{cid}").start()
     return job
+
+
+# ------------------------------------------------- tighten: pauses & fillers
+def _finished_file(job, clip) -> Path:
+    """The made clip's file, or a plain refusal. Tighten works on the
+    finished clip the person is looking at, never on the source."""
+    if clip.get("status") != "done" or not clip.get("file"):
+        raise ValueError("This clip is still being made. Try again when it has finished.")
+    path = Path(job["dir"]) / "clips" / clip["file"]
+    if not path.is_file():
+        raise ValueError("This clip's file isn't there any more. Make it again first.")
+    return path
+
+
+def tighten_look(jid, cid, options) -> dict:
+    """Proposed pause/filler cuts for one finished clip. Nothing is
+    changed: the person reviews the list and ticks what to take."""
+    from . import tighten
+    job, clip = _clip_of(jid, cid)
+    if not clip:
+        raise ValueError("That clip isn't there any more.")
+    path = _finished_file(job, clip)
+    try:
+        duration = float(media.probe(path)["duration"])
+    except Exception:  # noqa: BLE001 - fall back to the clip's own span
+        duration = float(clip.get("end", 0)) - float(clip.get("start", 0))
+    if duration < 1:
+        raise ValueError("This clip is too short to tighten.")
+    return tighten.look(path, duration, caption_words(job, clip), options)
+
+
+def tighten_clip(jid, cid, options, ids) -> dict:
+    """Make a tightened copy of a clip from the cuts the person ticked.
+
+    The cuts are looked for again here and matched by id, so only cuts
+    the server itself proposed can be applied. The original clip and
+    its file stay exactly as they are; the copy is rendered through
+    the Studio's own cuts machinery (``clipstudio.apply``) from a copy
+    of the finished clip, which is kept as its plain base -- so the
+    cuts can be revised or taken off in the Studio afterwards, and
+    the burned-in captions move with the frames they sit on.
+    """
+    from . import clipstudio, tighten
+    job, clip = _clip_of(jid, cid)
+    if not clip:
+        raise ValueError("That clip isn't there any more.")
+    path = _finished_file(job, clip)
+    proposal = tighten_look(jid, cid, options)
+    picked = tighten.chosen(proposal["cuts"], ids)
+    if not picked:
+        raise ValueError("Tick at least one cut to take, then press Make tightened clip.")
+    duration = proposal["duration"]
+    saved = round(sum(c["dur"] for c in picked), 3)
+    if duration - saved < 1:
+        raise ValueError("Those cuts would leave almost nothing of the clip. "
+                         "Untick a few and try again.")
+    pairs = [[c["start"], c["end"]] for c in picked]
+
+    n = 2
+    taken = {c["id"] for c in job["clips"]}
+    while f"{cid}-{n}" in taken:
+        n += 1
+    new = json.loads(json.dumps(
+        {k: v for k, v in clip.items()
+         if k not in ("posts", "file", "cover", "made_at", "layers",
+                      "layer_prog", "studio_error", "draft", "tighten",
+                      "tighten_words")}))
+    title = (clip.get("title") or "").strip()
+    new.update(
+        id=f"{cid}-{n}", status="rendering", error=None, asked=True,
+        title=(title + " (tightened)")[:100] if title else title,
+        file=f"{cid}-{n}.mp4", cover=f"{cid}-{n}.jpg",
+        version=clip.get("version", 0) + 1,
+        studio={"cuts": pairs},
+        tighten={"from": cid, "saved": saved, "cuts": pairs},
+        tighten_words=tighten.remap_words(caption_words(job, clip), picked),
+    )
+    job["clips"].insert(job["clips"].index(clip) + 1, new)
+    save(job)
+
+    def work():
+        with ctx.as_user(job["user"]):
+            try:
+                with _LAYER_SLOTS:
+                    # The finished clip becomes the copy's plain base;
+                    # the original's file is only ever read.
+                    shutil.copyfile(path, clipstudio.base(job, new))
+                    clipstudio.apply(job, new)
+                new.update(status="done", made_at=time.time())
+            except Exception as e:  # noqa: BLE001 - the original is untouched either way
+                traceback.print_exc()
+                new.update(status="error",
+                           error=safe.friendly(e, 300) or
+                           "The tightened clip couldn't be made. The original is as it was.")
+            save(job)
+
+    threading.Thread(target=work, daemon=True, name=f"tighten-{new['id']}").start()
+    return {"clip": new["id"], "saved": saved,
+            "kept": round(duration - saved, 3), "cuts": len(picked)}
 
 
 # ------------------------------------------------------------- making one clip

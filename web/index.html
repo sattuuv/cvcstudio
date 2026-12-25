@@ -2554,6 +2554,31 @@ textarea.cpg-in{height:auto;padding:8px 12px;resize:vertical}.cpg-in:focus{borde
 .camp-check li{display:flex;align-items:flex-start;gap:7px;font-size:12.5px;color:var(--dim)}
 .camp-check li svg{width:14px;height:14px;flex:none;margin-top:1px}
 .camp-check li.ok svg{color:#1a9e54}.camp-check li.bad{color:var(--text)}.camp-check li.bad svg{color:var(--brand-deep)}
+/* Tighten (pauses & filler words): ClipVault navy, red only for the cuts */
+#clipdlg .cx-g.tighten{background:#0A0F2E;border-color:#26306B}
+#clipdlg .tighten .cx-gh b{color:#EDF0FF}
+#clipdlg .tighten .cx-n{background:#C8102E;color:#fff}
+#clipdlg .tighten .cx-n svg{width:13px;height:13px}
+.tg-note{margin:0;font-size:12.5px;color:#B9C2E8}
+.tg-opts{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:12.5px;color:#D6DCF5}
+.tg-opts select,.tg-opts input[type=text]{background:#11183F;border:1px solid #2C376E;color:#EDF0FF;border-radius:8px;padding:5px 8px;font:inherit;font-size:12.5px}
+.tg-opts input[type=text]{width:190px}
+.tg-opts label{display:flex;gap:6px;align-items:center}
+.tg-opts input[type=checkbox],.tg-row input[type=checkbox]{accent-color:#C8102E;width:16px;height:16px;flex:none}
+.tg-sum{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:13px;color:#EDF0FF}
+.tg-sum b{color:#fff}.tg-sum .tg-save{color:#FF8FA3;font-weight:700}
+.tg-list{display:flex;flex-direction:column;gap:5px;max-height:264px;overflow-y:auto;padding-right:2px}
+.tg-row{display:flex;gap:9px;align-items:center;background:#11183F;border:1px solid #232C5E;border-radius:9px;padding:7px 10px;font-size:12.5px;color:#D6DCF5;cursor:pointer}
+.tg-row.off{opacity:.45}
+.tg-row .tg-when{background:none;border:0;padding:0;font:inherit;font-variant-numeric:tabular-nums;color:#9FB0F0;cursor:pointer;white-space:nowrap}
+.tg-row .tg-when:hover{color:#fff;text-decoration:underline}
+.tg-chip{flex:none;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 7px;border-radius:999px;background:#26306B;color:#C9D4FF}
+.tg-chip.filler,.tg-chip.both{background:#C8102E;color:#fff}
+.tg-row .tg-lab{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tg-row .tg-dur{font-variant-numeric:tabular-nums;color:#FF8FA3;font-weight:700;white-space:nowrap}
+.tg-foot{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tg-foot .grow{flex:1}
+.tg-empty{font-size:12.5px;color:#B9C2E8;margin:0}
 /* the cam's own corners and border (the border drawn over the picture, inside the box, as in the clip) */
 .tp9-cam.styled{border:0}
 .tp9-cam.styled::before{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:var(--cb,none);z-index:1;pointer-events:none}
@@ -3955,8 +3980,10 @@ const WN_VER = "2026-12-25";                 // the same string as config.RELEAS
 const WN_TITLE = "New in ClipVault Studio";
 // post: only shown to people who can post from ClipVault Studio yet
 const WN = [
+  {ic: "chat", art: "lang", t: "Hindi videos can be clipped in Hindi", tag: "New", d: "Add the Hindi speech model in Settings → Speech models (about 198 MB, once), then choose Hindi as the spoken language. Captions come out in Roman letters (Hinglish), timed word by word."},
   {ic: "down", t: "Export pack: captions and post text travel with the clip", tag: "New", d: "Downloading clips as a zip now includes each clip's captions (.srt), its post text (.txt) and a manifest.csv. One clip's captions can be downloaded from its window too."},
   {ic: "check", t: "Campaign check before you post", tag: "New", d: "A campaign clip's window now checks the brief details clips are rejected for: missing hashtags, length, captions off, and posting the same clip twice."},
+  {ic: "scissors", t: "Tighten: pauses and filler words, review first", tag: "New", d: "A clip's window can find long pauses and filler words (“um”, “uh”, “matlab”). Tick the cuts you want and a tightened copy is made beside the original, captions in sync. Nothing is cut without your tick."},
   {ic: "bulb", t: "Why this moment", tag: "New", d: "Each clip now shows why the AI picked it, next to its score. The score is a shortlist for sorting, not a promise."},
   {ic: "radio", art: "tl", t: "Live timeline and Pause AI", d: "Mark any part of a live stream and clip it. Pause AI stops its checks while the stream keeps recording."},
   {ic: "bulb", art: "ask", t: "Tell AI what to clip", tag: "New", d: "Say which moments you want, in your own words. On videos and on live streams."},
@@ -4645,7 +4672,7 @@ function drawAdd(variant) {
 const LAYOUT_SHORT = {blur:"Blurred fill", zoom:"Zoomed in", crop:"Fill screen", left:"Keep left", right:"Keep right", fit:"Black bars", split:"Split screen", gameplay:"Gameplay + facecam", podcast:"Podcast split"};
 /* The language spoken in the video picks which speech model writes the transcript. Languages other than English
    need their model downloaded once (Settings → Speech models). */
-const LANG_NATIVE = {ar:"العربية"};
+const LANG_NATIVE = {ar:"العربية", hi:"हिन्दी"};
 const speechLangs = () => S.status.speech || {en:{label:"English", state:"ready", size_mb:0}};
 const langName = k => { const m = speechLangs()[k]; return m ? m.label + (LANG_NATIVE[k] ? " · " + LANG_NATIVE[k] : "") : k; };
 function langSeg(val) {
@@ -7733,6 +7760,47 @@ function campCheck(j, c, cp, cr) {
   return `<div class="camp-check"><h4>${bad ? `${bad} thing${bad > 1 ? "s" : ""} to fix for ${esc(cp.name)}` : `Ready for ${esc(cp.name)}`}</h4>
     <ul>${rows.map(x => `<li class="${x.ok ? "ok" : "bad"}">${ic(x.ok ? "check" : "warn")}<span>${esc(x.t)}</span></li>`).join("")}</ul></div>`;
 }
+/* Tighten: long pauses and filler words, proposed for review. Nothing is
+   cut until the person ticks cuts and presses the button, and applying
+   makes a new clip beside the original -- the original stays as it is. */
+const tgT = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}.${Math.floor((s % 1) * 10)}`;
+const tgS = s => `${(Math.round(s * 10) / 10).toFixed(1)}s`;
+function tgState() {
+  const key = D.jid + "/" + D.cid;
+  if (!D.tg || D.tg.key !== key) D.tg = {key, busy: false, prop: null, sel: new Set(),
+    opts: {min_silence: 0.8, fillers: true, filler_words: "um, uh, hmm, matlab"}};
+  return D.tg;
+}
+function tgHtml() {
+  const T = tgState(), o = T.opts, p = T.prop;
+  const head = `<div class="cx-gh"><span class="cx-n">${ic("scissors")}</span><b>Tighten: pauses &amp; filler words</b><small>Review first, original kept</small></div>
+    <p class="tg-note">Find long pauses and filler words (“um”, “uh”, “matlab”…), tick the cuts you want, and a tightened copy is made beside this clip. Nothing is cut without your tick. Background music can hide pauses from the finder.</p>
+    <div class="tg-opts">
+      <label>Pause at least <select id="tg_min">${[0.5, 0.8, 1.2, 2].map(v => `<option value="${v}"${o.min_silence === v ? " selected" : ""}>${v}s</option>`).join("")}</select></label>
+      <label><input type="checkbox" id="tg_fill"${o.fillers ? " checked" : ""}> Filler words</label>
+      <input type="text" id="tg_words" value="${esc(o.filler_words)}" aria-label="Filler words, separated by commas" title="Your filler words, separated by commas">
+      <button type="button" class="btn sm" data-act="tglook"${T.busy ? " disabled" : ""}>${ic("search")}${T.busy ? "Looking…" : p ? "Look again" : "Find pauses & fillers"}</button>
+    </div>`;
+  if (!p) return head;
+  if (!p.cuts.length) return head + `<p class="tg-empty">No pauses of ${o.min_silence}s or more${o.fillers ? " and no filler words" : ""} found in this clip — it is already tight. Try a shorter pause above.</p>`;
+  const picked = p.cuts.filter(x => T.sel.has(x.id));
+  const saved = picked.reduce((t, x) => t + x.dur, 0);
+  const chip = x => x.type === "silence" ? `<span class="tg-chip">Pause</span>`
+    : x.type === "filler" ? `<span class="tg-chip filler">Filler</span>` : `<span class="tg-chip both">Pause + filler</span>`;
+  return head + `
+    <div class="tg-sum"><span><b>${p.cuts.length}</b> cut${p.cuts.length === 1 ? "" : "s"} found</span>
+      <span class="tg-save">Saves ${tgS(saved)}</span><span>${tgS(p.duration)} → <b>${tgS(p.duration - saved)}</b></span>
+      <span class="grow"></span>
+      <button type="button" class="btn sm ghost" data-act="tgall">Tick all</button>
+      <button type="button" class="btn sm ghost" data-act="tgnone">Untick all</button></div>
+    <div class="tg-list">${p.cuts.map(x => `<div class="tg-row${T.sel.has(x.id) ? "" : " off"}">
+      <input type="checkbox" data-act="tgtoggle" data-id="${esc(x.id)}" aria-label="Take this cut"${T.sel.has(x.id) ? " checked" : ""}>
+      <button type="button" class="tg-when" data-act="tgseek" data-t="${x.start}" title="Play from here">${tgT(x.start)}–${tgT(x.end)}</button>
+      ${chip(x)}<span class="tg-lab">${esc(x.label)}</span><span class="tg-dur">−${tgS(x.dur)}</span></div>`).join("")}</div>
+    <div class="tg-foot"><span class="tg-note">${picked.length} of ${p.cuts.length} ticked. Captions stay in sync; the original clip is kept.</span><span class="grow"></span>
+      <button type="button" class="btn sm primary" data-act="tgapply"${picked.length && !T.busy ? "" : " disabled"}>${ic("scissors")}Make tightened clip</button></div>`;
+}
+function tgPaint() { const box = $("#cdtighten"); if (box) box.innerHTML = tgHtml(); }
 function openClip(jid, cid) { D.jid = jid; D.cid = cid; D.sig = ""; drawClipDlg(true); $("#clipdlg").showModal(); }
 function drawClipDlg(full) {
   const j = jobOf(D.jid), c = j?.clips.find(x => x.id === D.cid), dlg = $("#clipdlg");
@@ -7777,6 +7845,7 @@ function drawClipDlg(full) {
           <div class="ce3-f"><div class="ce3-tpl">${tplChip("cd_tpl", tplOf(c.template) ? c.template : "", {made: !tplOf(c.template)})}
           <button class="btn sm primary" data-act="cdremake" hidden>${ic("scissors")}Make again</button></div>
           ${c.soft ? `<p class="hq-note">${ic("warn")}This video is low quality, so the zoomed-in part may look soft.</p>` : ""}</div></section>` : ""}
+        ${c.status === "done" ? `<section class="cx-g tighten" id="cdtighten">${tgHtml()}</section>` : ""}
         <div id="dposts"></div>
         <section class="cx-g post"><div class="cx-gh"><span class="cx-n">${["done", "error"].includes(c.status) ? "3" : "2"}</span><b>Post it</b><small>Where and when</small></div>
         ${c.status !== "done" ? `<p class="ce2-note">${c.status === "error" ? "This clip couldn't be made, so it can't be posted." : "It can be posted once it's made."}</p>` : postSoon() ? soonBox() : accs.length ? (accs.every(gone) ? `<p class="ce2-note">It's going to every account you have.</p>` : `
@@ -10275,6 +10344,32 @@ async function actDispatch(a, d, b, e) {
       if (a === "cdupdate") { await send(`/api/jobs/${D.jid}/clips/${D.cid}/render`, body); toast("Updating the video. Posts wait for the new version.", "ok"); D.draft = {}; await tick(); return drawClipDlg(true); }
       const r = await send(`/api/jobs/${D.jid}/clips/${D.cid}/copy`, body); D.draft = {}; await send(`/api/jobs/${D.jid}/clips/${D.cid}`, {draft: {}}, "PATCH");
       toast("Making a new clip. This one stays as it is.", "ok"); await tick(); if (r?.clip) { D.cid = r.clip; drawClipDlg(true); } return;
+    }
+    if (a === "tglook") {
+      const T = tgState();
+      T.opts = {min_silence: Number($("#tg_min").value), fillers: $("#tg_fill").checked,
+                filler_words: $("#tg_words").value};
+      T.busy = true; tgPaint();
+      try {
+        T.prop = await send(`/api/jobs/${D.jid}/clips/${D.cid}/tighten/look`, T.opts);
+        T.sel = new Set(T.prop.cuts.map(x => x.id));
+        if (!T.prop.cuts.length) toast("No long pauses or filler words found — this clip is already tight.", "ok");
+      } finally { T.busy = false; tgPaint(); }
+      return;
+    }
+    if (a === "tgtoggle") { const T = tgState(); b.checked ? T.sel.add(d.id) : T.sel.delete(d.id); return tgPaint(); }
+    if (a === "tgall") { const T = tgState(); T.sel = new Set((T.prop?.cuts || []).map(x => x.id)); return tgPaint(); }
+    if (a === "tgnone") { tgState().sel = new Set(); return tgPaint(); }
+    if (a === "tgseek") { const v = $("#stage video"); if (v) { v.currentTime = Math.max(0, Number(d.t) - 0.4); v.play(); } return; }
+    if (a === "tgapply") {
+      const T = tgState(); T.busy = true; tgPaint();
+      try {
+        const r = await send(`/api/jobs/${D.jid}/clips/${D.cid}/tighten`,
+                             {options: T.opts, selected: [...T.sel]});
+        toast(`Making the tightened clip — ${tgS(r.saved)} shorter. This one stays as it is.`, "ok");
+        await tick(); if (r?.clip) { D.cid = r.clip; D.tg = null; drawClipDlg(true); }
+      } finally { T.busy = false; tgPaint(); }
+      return;
     }
     if (a === "cpnow") { await send(`/api/posts/${d.id}/${Object.values(jobOf(D.jid)?.clips.find(x => x.id === D.cid)?.posts || {}).length && (jobOf(D.jid).clips.find(x => x.id === D.cid).posts[d.id] || {}).status === "failed" ? "retry" : "now"}`, {}); toast("Trying again now", "ok"); return tick(); }
     if (a === "cpstop") { if (!await ask("Cancel this post?", "It won't be tried again.", "Cancel post", true)) return; await send(`/api/posts/${d.id}/cancel`, {}); toast("Post cancelled", "ok"); return tick(); }

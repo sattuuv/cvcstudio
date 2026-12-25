@@ -122,7 +122,9 @@ SECTIONS = [('permissions', ['tests/test_permissions.py', '@BASE@', '@ROOT@', '@
  ("Full videos deleted after a set time, keeping each clip's stretch", ['tests/test_keep_videos.py']),
  ('Clips ready sooner: drawn in pieces on idle processors, the same as in one go', ['tests/test_pieces.py']),
  ('the export pack: captions, post text and manifest travel with the clip',
-  ['tests/test_export_pack.py'])]
+  ['tests/test_export_pack.py']),
+ ('tighten: long pauses and filler words, reviewed before any cut',
+  ['tests/test_tighten.py'])]
 
 def chosen(only):
     """Sections matching any --only word (name or test file, case-insensitive)."""

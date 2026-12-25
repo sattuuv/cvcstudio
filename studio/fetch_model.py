@@ -3,10 +3,12 @@
 English is the default and arrives by itself the first time it is needed
 (about 480 MB). Other languages are fetched only when somebody asks --
 Settings -> Speech models, adding a video in that language, or
-``python -m studio.fetch_model ar`` ahead of time. Adding a language is
-adding a row to MODELS: any NVIDIA NeMo transducer model exported for
-sherpa-onnx behaves the same way, provided its word pieces mark word
-starts with the SentencePiece marker.
+``python -m studio.fetch_model hi`` ahead of time. Adding a language is
+adding a row to MODELS. Two shapes are understood: a NeMo transducer
+(English, Arabic) arriving as one .tar.bz2 archive, and a NeMo CTC model
+(Hindi) arriving as a model file plus its word list. Either way its word
+pieces must mark word starts, with the SentencePiece marker or a space,
+so words can be timed the same way.
 
 A download can never leave half a model behind. The archive lands beside
 its final home, its SHA-256 fingerprint is checked when one is known, it
@@ -29,15 +31,22 @@ from . import config, safe
 _SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
 
 # language -> (label shown on the pages, folder name, download address,
-#              size in MB, credit, archive SHA-256 or "" when unchecked)
-# The folder name must also be the single folder inside the .tar.bz2.
+#              size in MB, credit, SHA-256 or "" when unchecked, shape)
+# For a transducer the address is the .tar.bz2 archive (whose single
+# folder must be the folder name) and the fingerprint is the archive's.
+# For a CTC model the address is the model file itself, the fingerprint
+# is that file's, and its word list sits beside it (see _ctc_files).
 # Callers read these rows by position (label 0, folder 1, address 2,
-# size 3, credit 4, fingerprint 5), so the order is part of the contract.
+# size 3, credit 4, fingerprint 5, shape 6), so the order is part of
+# the contract.
 MODELS = {
     "en": ("English", config.ASR_MODEL_NAME, _SHERPA + config.ASR_MODEL_NAME + ".tar.bz2", 480,
-           "Parakeet TDT 0.6b v2 by NVIDIA (CC-BY-4.0)", ""),
+           "Parakeet TDT 0.6b v2 by NVIDIA (CC-BY-4.0)", "", "transducer"),
     "ar": ("Arabic", config.ASR_MODEL_AR, config.ASR_MODEL_AR_URL, 107,
-           "FastConformer Arabic by NVIDIA (CC-BY-4.0)", config.ASR_MODEL_AR_SHA256),
+           "FastConformer Arabic by NVIDIA (CC-BY-4.0)", config.ASR_MODEL_AR_SHA256, "transducer"),
+    "hi": ("Hindi", config.ASR_MODEL_HI, config.ASR_MODEL_HI_URL, 198,
+           "IndicConformer Hindi by AI4Bharat (MIT); sherpa-onnx export by ngiftsun (CC-BY-4.0)",
+           config.ASR_MODEL_HI_SHA256, "nemo_ctc"),
 }
 DEFAULT = "en"
 WAIT = 60   # seconds of silence from the connection before giving up, so a stalled download cannot hang everything
@@ -60,15 +69,31 @@ def label(lang) -> str:
     return MODELS[lang][0] if lang in MODELS else str(lang)
 
 
+def kind(lang) -> str:
+    """The model's shape: "transducer" (three networks) or "nemo_ctc"
+    (one network). Transcription loads each shape its own way."""
+    return MODELS[lang][6] if lang in MODELS and len(MODELS[lang]) > 6 else "transducer"
+
+
+def _ctc_files(lang: str) -> list:
+    """``[(download address, file name on disk, SHA-256), ...]`` for a CTC
+    model: the network first (the big one), then its word list."""
+    return [(MODELS[lang][2], "model.int8.onnx", MODELS[lang][5]),
+            (config.ASR_MODEL_HI_TOKENS_URL, "tokens.txt",
+             config.ASR_MODEL_HI_TOKENS_SHA256)]
+
+
 def folder(lang: str = DEFAULT):
     return config.MODELS_DIR / MODELS[lang][1]
 
 
 def ready(lang: str = DEFAULT) -> bool:
-    """Is the whole model on disk: the word list and all three networks?"""
+    """Is the whole model on disk: the word list and its network(s)?"""
     home = folder(lang)
     if not (home / "tokens.txt").is_file():
         return False
+    if kind(lang) == "nemo_ctc":
+        return any(home.glob("model*.onnx"))
     return all(any(home.glob(f"{part}*.onnx")) for part in ("encoder", "decoder", "joiner"))
 
 
@@ -115,12 +140,12 @@ def _ssl_context() -> ssl.SSLContext:
     return context
 
 
-def _save(lang: str, dest) -> str:
+def _save(lang: str, dest, url: str = "") -> str:
     """Stream the archive to dest, reporting progress, and return its
     SHA-256. The connection timeout (WAIT) is per read, so a slow but
     living download survives and a silent one does not."""
     progress, digest = state[lang], hashlib.sha256()
-    with urllib.request.urlopen(MODELS[lang][2], timeout=WAIT, context=_ssl_context()) as reply, \
+    with urllib.request.urlopen(url or MODELS[lang][2], timeout=WAIT, context=_ssl_context()) as reply, \
             open(dest, "wb") as out:
         try:
             total = int(reply.headers.get("Content-Length") or 0)
@@ -165,7 +190,7 @@ def _fetch(lang: str) -> None:
     state untouched -- no archive, no scratch folder, no half model --
     and raises a RuntimeError written for the person who asked.
     """
-    _label, name, _url, size, _credit, want = MODELS[lang]
+    _label, name, _url, size, _credit, want = MODELS[lang][:6]
     progress = state[lang]
     progress.update(doing=True, percent=0, error="")
     print(f"\n  Downloading the {label(lang)} speech model (one time, about {size} MB)...\n", flush=True)
@@ -173,13 +198,23 @@ def _fetch(lang: str) -> None:
     archive = config.MODELS_DIR / f"speech-model-{lang}.tar.bz2"
     scratch = config.MODELS_DIR / f"speech-model-{lang}.unpacking"
     try:
-        got_sha = _save(lang, archive)
-        if want and got_sha != want:
-            raise WrongFile(f"its fingerprint (SHA-256) is {got_sha}, but ClipVault Studio expects {want}")
         shutil.rmtree(scratch, ignore_errors=True)
         scratch.mkdir()
-        _unpack(archive, scratch)
         unpacked = scratch / name
+        if kind(lang) == "nemo_ctc":
+            # Two plain files, not an archive: each is downloaded into
+            # the scratch folder and fingerprint-checked there, so a
+            # bad or half-arrived file never reaches the model's home.
+            unpacked.mkdir()
+            for address, file_name, fingerprint in _ctc_files(lang):
+                got_sha = _save(lang, unpacked / file_name, address)
+                if fingerprint and got_sha != fingerprint:
+                    raise WrongFile(f"its fingerprint (SHA-256) is {got_sha}, but ClipVault Studio expects {fingerprint}")
+        else:
+            got_sha = _save(lang, archive)
+            if want and got_sha != want:
+                raise WrongFile(f"its fingerprint (SHA-256) is {got_sha}, but ClipVault Studio expects {want}")
+            _unpack(archive, scratch)
         if not unpacked.is_dir():
             raise OSError("the download did not contain the model")
         shutil.rmtree(folder(lang), ignore_errors=True)   # a half-finished one from before

@@ -1827,6 +1827,41 @@ def studio_export(jid: str, cid: str, body: dict = Body(default={})):
         _fail(400, str(e))
 
 
+@app.post("/api/jobs/{jid}/clips/{cid}/tighten/look")
+def tighten_look(jid: str, cid: str, body: dict = Body(default={})):
+    """Long pauses and filler words in this finished clip, proposed as
+    cuts for the person to review. Nothing is changed by looking."""
+    job, clip = _clip_or_404(jid, cid)
+    _clip_not_busy(job, clip)
+    _throttle("tightenlook:" + ctx.uid(), 40, 600,
+              "That's a lot of pause-hunting in a short time. Wait a few minutes.")
+    try:
+        return jobs.tighten_look(jid, cid, body or {})
+    except ValueError as e:
+        _fail(400, str(e))
+    except RuntimeError as e:
+        _fail(503, str(e))
+
+
+@app.post("/api/jobs/{jid}/clips/{cid}/tighten")
+def tighten_apply(jid: str, cid: str, body: dict = Body(default={})):
+    """Make a tightened copy from the cuts the person ticked. The
+    original clip stays as it is; the copy is made in the background."""
+    job, clip = _clip_or_404(jid, cid)
+    _clip_not_busy(job, clip)
+    _throttle("render:" + ctx.uid(), 20, 600,
+              "That's a lot of re-makes in a short time. Wait a few minutes.")
+    body = body or {}
+    try:
+        made = jobs.tighten_clip(jid, cid, body.get("options") or {},
+                                 body.get("selected") or [])
+    except ValueError as e:
+        _fail(400, str(e))
+    except RuntimeError as e:
+        _fail(503, str(e))
+    return {"job": jobs.public(job), **made}
+
+
 @app.post("/api/jobs/{jid}/clips/{cid}/studio/layers")
 def studio_layers(jid: str, cid: str):
     """The Studio's layers (picture without captions, and the caption
