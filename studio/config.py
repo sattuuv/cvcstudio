@@ -316,7 +316,7 @@ SESSION_DAYS = int(env("CLIPVAULT_STUDIO_SESSION_DAYS", "30"))
 ACCOUNTS = _off_unless_one("CLIPVAULT_STUDIO_ACCOUNTS")
 # Links along the top of the dashboard. Set any to an empty value to hide
 # it, or point them at your own pages in a fork.
-REPO_URL = env("CLIPVAULT_STUDIO_REPO_URL", "https://github.com/sattuuv/clipvault-studio").strip()
+REPO_URL = env("CLIPVAULT_STUDIO_REPO_URL", "https://github.com/sattuuv/cvcstudio").strip()
 SUPPORT_URL = env("CLIPVAULT_STUDIO_SUPPORT_URL", "https://clipvaultclippings.com").strip()
 FOLLOW_URL = env("CLIPVAULT_STUDIO_FOLLOW_URL", "https://clipvaultclippings.com").strip()
 

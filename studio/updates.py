@@ -37,7 +37,7 @@ import httpx
 
 from . import config
 
-REPO = (config.env("CLIPVAULT_STUDIO_UPDATE_REPO") or "sattuuv/clipvault-studio").strip().strip("/")
+REPO = (config.env("CLIPVAULT_STUDIO_UPDATE_REPO") or "sattuuv/cvcstudio").strip().strip("/")
 BRANCH = (config.env("CLIPVAULT_STUDIO_UPDATE_BRANCH") or "main").strip()
 ON = config.env("CLIPVAULT_STUDIO_UPDATE_CHECK", "1") != "0" and bool(
     re.fullmatch(r"[\w.\-]+/[\w.\-]+", REPO))

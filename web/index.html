@@ -4391,9 +4391,10 @@ async function loadClipVaultCamps() {
   drawClipVaultCamps(); drawHomeLive();
 }
 function cvCard(c) {
-  const left = c.budget_left != null ? c.budget_left : c.budget;
-  const pct = c.budget ? Math.max(2, Math.min(100, (c.budget - left) / c.budget * 100)) : 0;
-  const leftPct = cpLeftPct(left, c.budget), low = leftPct !== null && leftPct <= 15;
+  const hasLeft = c.budget_left != null;
+  const left = hasLeft ? c.budget_left : c.budget;
+  const pct = hasLeft && c.budget ? Math.max(2, Math.min(100, (c.budget - left) / c.budget * 100)) : 0;
+  const leftPct = hasLeft ? cpLeftPct(left, c.budget) : null, low = leftPct !== null && leftPct <= 15;
   const plats = (c.platforms || []).join(" · ");
   return `<article class="cp">
       <div class="cp-top">${c.thumbnail_url ? `<img src="${esc(c.thumbnail_url)}" alt="" loading="lazy">` : `<span class="sc-none"></span>`}
@@ -4401,9 +4402,9 @@ function cvCard(c) {
         <span class="cp-state${low ? " low" : ""}">${c.is_active ? (low ? "Budget low" : "Live") : "Closed"}</span></div>
       <div class="cp-body"><div class="cp-brand">${c.logo_url ? `<img src="${esc(c.logo_url)}" alt="" loading="lazy">` : ""}<span>${esc(c.creator || "ClipVault")}</span><span class="cv-live${c.is_active ? "" : " off"}">${c.is_active ? "Live" : "Closed"}</span></div>
         <b class="cp-title" title="${esc(c.name)}">${esc(c.name)}</b>
-        <div class="cp-facts">${cpFact("Budget left", leftPct === null ? cpMoney(left) : `${leftPct}% · ${cpMoney(left)}`, low)}${cpFact("Starts paying", c.min_views ? `${fmtK(c.min_views)} views` : "See brief")}${cpFact("Post on", plats || "See brief")}</div>
-        <div class="cp-bar" role="img" aria-label="${leftPct === null ? "Budget" : leftPct + "% of the budget left"}"><i style="width:${pct.toFixed(0)}%"></i></div>
-        <div class="cp-meta"><span><b>${cpMoney(left)}</b> left of ${cpMoney(c.budget)}</span><span>${esc(plats)}</span></div>
+        <div class="cp-facts">${hasLeft ? cpFact("Budget left", leftPct === null ? cpMoney(left) : `${leftPct}% · ${cpMoney(left)}`, low) : cpFact("Budget", cpMoney(c.budget))}${cpFact("Starts paying", c.min_views ? `${fmtK(c.min_views)} views` : "See brief")}${cpFact("Post on", plats || "See brief")}</div>
+        ${hasLeft ? `<div class="cp-bar" role="img" aria-label="${leftPct === null ? "Budget" : leftPct + "% of the budget left"}"><i style="width:${pct.toFixed(0)}%"></i></div>
+        <div class="cp-meta"><span><b>${cpMoney(left)}</b> left of ${cpMoney(c.budget)}</span><span>${esc(plats)}</span></div>` : `<div class="cp-meta"><span><b>${cpMoney(c.budget)}</b> budget</span><span>${esc(plats)}</span></div>`}
         <div class="cp-acts"><a class="btn sm primary" href="${esc(c.url)}" target="_blank" rel="noopener">Open on ClipVault ${ic("upright")}</a></div></div></article>`;
 }
 function drawClipVaultCamps() {
