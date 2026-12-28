@@ -1145,7 +1145,6 @@ def link_frames(request: Request, url: str = ""):
 @app.post("/api/jobs")
 def create_from_link(body: dict = Body(...)):
     _need_verified()
-    _quota()
     _need_ai()
     _throttle("newjob:" + ctx.uid(), 30, 600)
     url = str(body.get("url", "")).strip()[:500]
@@ -1157,6 +1156,11 @@ def create_from_link(body: dict = Body(...)):
     creator = str(body.get("creator") or "") or None
     if creator and not creators.get(creator):
         _fail(404, "No such streamer")
+    try:
+        jobs.clean_options(body.get("options") or {})  # refused before the storage check
+    except (ValueError, TypeError) as e:
+        _fail(400, str(e) if isinstance(e, ValueError) else "Those options aren't valid.")
+    _quota()
     try:
         with _create_lock:
             _job_slots()
@@ -1309,7 +1313,6 @@ def _up_get(upid: str) -> dict:
 def upload_start(body: dict = Body(...)):
     _need_verified()
     _job_slots()
-    _quota()
     _need_ai()
     _throttle("upstart:" + ctx.uid(), 30, 600)
     name, ext = _upload_name(body.get("name"))
@@ -1320,9 +1323,6 @@ def upload_start(body: dict = Body(...)):
         _fail(400, "Bad file size.")
     if size > config.MAX_UPLOAD_MB * 1024 * 1024:
         _fail(413, f"That file is too big. The limit is {config.MAX_UPLOAD_MB} MB.")
-    if _disk.get(ctx.uid(), (0, 0))[1] + size > config.MAX_USER_GB * 1e9:
-        _fail(507, "There isn't room for this file in your storage. "
-                   "Delete some older videos to make room.")
     creator = str(body.get("creator") or "")
     if creator and not creators.get(creator):
         _fail(404, "No such streamer")
@@ -1331,6 +1331,10 @@ def upload_start(body: dict = Body(...)):
         jobs.clean_options(opts)  # refused now, not after the whole file has been sent
     except (ValueError, TypeError):
         _fail(400, "Those options aren't valid.")
+    _quota()  # after validation; also refreshes the disk total checked next
+    if _disk.get(ctx.uid(), (0, 0))[1] + size > config.MAX_USER_GB * 1e9:
+        _fail(507, "There isn't room for this file in your storage. "
+                   "Delete some older videos to make room.")
     _up_sweep()
     mine = 0
     for d in _up_root().glob("up-*"):
