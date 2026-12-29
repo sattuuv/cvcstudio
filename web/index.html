@@ -3282,21 +3282,43 @@ const clock = t => new Date(t * 1000).toLocaleString([], {weekday:"short", hour:
 const when = t => new Date(t * 1000).toLocaleString([], {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"});
 const opts = (map, val) => Object.entries(map).map(([k, v]) => `<option value="${esc(k)}"${String(k) === String(val) ? " selected" : ""}>${esc(v)}</option>`).join("");
 
+/* Every call gets a deadline (60s default; pass {timeout: ms}, or 0 for none).
+   Without one, a stalled connection left buttons spinning forever and blocked
+   the status poll. 60s is safely above the server's own bounds for the slow
+   synchronous calls (link previews ~20s socket timeout, discover ~25s, AI
+   model list ~20s); uploads/renders/posts are queued in the background and
+   return straight away. The deadline covers reading the body too. */
 async function api(path, opt) {
-  const r = await fetch(path, opt);
-  if (r.status === 401) { location.href = "/login"; throw new Error("Please sign in."); }
-  const body = await r.text().catch(() => "");
-  let data = null; try { data = body ? JSON.parse(body) : null; } catch {}
-  if (!r.ok) {
-    const d = data?.detail;
-    const msg = typeof d === "string" && d ? d
-      : Array.isArray(d) && d[0]?.msg ? String(d[0].msg)          // a validation error list
-      : r.statusText || "Something went wrong";
-    throw new Error(msg);
-  }
-  return data ?? {};   // an empty reply is fine; callers read fields off it
+  const {timeout = 60000, signal: outer, ...rest} = opt || {};
+  const ctl = new AbortController();
+  let timedOut = false;
+  const timer = timeout > 0 ? setTimeout(() => { timedOut = true; ctl.abort(); }, timeout) : null;
+  if (outer) { if (outer.aborted) ctl.abort();
+               else outer.addEventListener("abort", () => ctl.abort(), {once: true}); }
+  try {
+    const r = await fetch(path, {...rest, signal: ctl.signal});
+    if (r.status === 401) { location.href = "/login"; throw new Error("Please sign in."); }
+    const body = await r.text().catch(() => "");
+    let data = null; try { data = body ? JSON.parse(body) : null; } catch {}
+    if (!r.ok) {
+      const d = data?.detail;
+      const msg = typeof d === "string" && d ? d
+        : Array.isArray(d) && d[0]?.msg ? String(d[0].msg)          // a validation error list
+        : r.statusText || "Something went wrong";
+      throw new Error(msg);
+    }
+    return data ?? {};   // an empty reply is fine; callers read fields off it
+  } catch (e) {
+    if (timedOut) throw new Error("That took too long — the server may be busy or unreachable. " +
+      (rest.method && rest.method !== "GET"
+        ? "It may still have gone through; check before trying again."
+        : "Please try again."));
+    throw e;
+  } finally { if (timer) clearTimeout(timer); }
 }
-const send = (path, body, method = "POST") => api(path, {method, headers:{"Content-Type":"application/json"}, body:JSON.stringify(body ?? {})});
+const send = (path, body, method = "POST", timeout) =>
+  api(path, {method, headers:{"Content-Type":"application/json"}, body:JSON.stringify(body ?? {}),
+             ...(timeout ? {timeout} : {})});
 function toast(msg, kind = "") {
   if (!msg) return;
   const t = document.createElement("div"); t.className = "toast " + kind; t.textContent = msg;
@@ -4391,10 +4413,9 @@ async function loadClipVaultCamps() {
   drawClipVaultCamps(); drawHomeLive();
 }
 function cvCard(c) {
-  const hasLeft = c.budget_left != null;
-  const left = hasLeft ? c.budget_left : c.budget;
-  const pct = hasLeft && c.budget ? Math.max(2, Math.min(100, (c.budget - left) / c.budget * 100)) : 0;
-  const leftPct = hasLeft ? cpLeftPct(left, c.budget) : null, low = leftPct !== null && leftPct <= 15;
+  const left = c.budget_left != null ? c.budget_left : c.budget;
+  const pct = c.budget ? Math.max(2, Math.min(100, (c.budget - left) / c.budget * 100)) : 0;
+  const leftPct = cpLeftPct(left, c.budget), low = leftPct !== null && leftPct <= 15;
   const plats = (c.platforms || []).join(" · ");
   return `<article class="cp">
       <div class="cp-top">${c.thumbnail_url ? `<img src="${esc(c.thumbnail_url)}" alt="" loading="lazy">` : `<span class="sc-none"></span>`}
@@ -4402,9 +4423,9 @@ function cvCard(c) {
         <span class="cp-state${low ? " low" : ""}">${c.is_active ? (low ? "Budget low" : "Live") : "Closed"}</span></div>
       <div class="cp-body"><div class="cp-brand">${c.logo_url ? `<img src="${esc(c.logo_url)}" alt="" loading="lazy">` : ""}<span>${esc(c.creator || "ClipVault")}</span><span class="cv-live${c.is_active ? "" : " off"}">${c.is_active ? "Live" : "Closed"}</span></div>
         <b class="cp-title" title="${esc(c.name)}">${esc(c.name)}</b>
-        <div class="cp-facts">${hasLeft ? cpFact("Budget left", leftPct === null ? cpMoney(left) : `${leftPct}% · ${cpMoney(left)}`, low) : cpFact("Budget", cpMoney(c.budget))}${cpFact("Starts paying", c.min_views ? `${fmtK(c.min_views)} views` : "See brief")}${cpFact("Post on", plats || "See brief")}</div>
-        ${hasLeft ? `<div class="cp-bar" role="img" aria-label="${leftPct === null ? "Budget" : leftPct + "% of the budget left"}"><i style="width:${pct.toFixed(0)}%"></i></div>
-        <div class="cp-meta"><span><b>${cpMoney(left)}</b> left of ${cpMoney(c.budget)}</span><span>${esc(plats)}</span></div>` : `<div class="cp-meta"><span><b>${cpMoney(c.budget)}</b> budget</span><span>${esc(plats)}</span></div>`}
+        <div class="cp-facts">${cpFact("Budget left", leftPct === null ? cpMoney(left) : `${leftPct}% · ${cpMoney(left)}`, low)}${cpFact("Starts paying", c.min_views ? `${fmtK(c.min_views)} views` : "See brief")}${cpFact("Post on", plats || "See brief")}</div>
+        <div class="cp-bar" role="img" aria-label="${leftPct === null ? "Budget" : leftPct + "% of the budget left"}"><i style="width:${pct.toFixed(0)}%"></i></div>
+        <div class="cp-meta"><span><b>${cpMoney(left)}</b> left of ${cpMoney(c.budget)}</span><span>${esc(plats)}</span></div>
         <div class="cp-acts"><a class="btn sm primary" href="${esc(c.url)}" target="_blank" rel="noopener">Open on ClipVault ${ic("upright")}</a></div></div></article>`;
 }
 function drawClipVaultCamps() {
