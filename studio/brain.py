@@ -33,6 +33,10 @@ SCHEMA = {
             "hashtags": {"type": "ARRAY", "items": {"type": "STRING"}},
             "highlight_words": {"type": "ARRAY", "items": {"type": "STRING"}},
             "reason": {"type": "STRING"},
+            # "Tell AI" asks the model to mark matching moments; the
+            # field must be declared here or structured answers can
+            # never carry it and nothing ever matches.
+            "match": {"type": "BOOLEAN"},
         },
         "required": ["start", "end", "score", "hook", "title", "description", "hashtags", "reason"],
     },
@@ -440,7 +444,14 @@ def _rules(min_len, max_len, transcript: str) -> str:
         note = HINDI_NOTE
     else:
         note = ""
-    return RULES.format(min_len=min_len, max_len=max_len, transcript=transcript, language=note)
+    rules = RULES.format(min_len=min_len, max_len=max_len, transcript=transcript, language=note)
+    if not min_len and not max_len:
+        # Describing a clip that is already chosen: there is no length
+        # to pick, and "Length 0 to 0 seconds" only confuses the model.
+        rules = rules.replace(
+            "- Length 0 to 0 seconds, with start and end taken from the [seconds] marks.",
+            "- The clip is already chosen; only its words are wanted.")
+    return rules
 
 
 def _wish_text(value) -> str:
@@ -1139,12 +1150,20 @@ def _quiet(pcm, t: float, lo: float, hi: float) -> float:
 
 def _phrase_words(phrases: list, dur: float) -> list:
     """Each phrase's words, spread over its time by their length."""
+    usable = []
+    for phrase in phrases:
+        try:
+            start, end = float(phrase["start"]), float(phrase["end"])
+        except (TypeError, ValueError, KeyError, OverflowError):
+            continue                      # a phrase with no usable times is skipped
+        if math.isfinite(start) and math.isfinite(end):
+            usable.append((start, end, phrase))
     words = []
-    for phrase in sorted(phrases, key=lambda p: p["start"]):
+    for raw_start, raw_end, phrase in sorted(usable, key=lambda item: item[0]):
         parts = _CTRL.sub(" ", str(phrase.get("text") or "")).split()
-        start = max(0.0, float(phrase["start"]))
-        end = min(dur, float(phrase["end"]))
-        if not parts or not (math.isfinite(start) and math.isfinite(end)):
+        start = max(0.0, raw_start)
+        end = min(dur, raw_end)
+        if not parts:
             continue
         if words:
             start = max(start, words[-1]["e"])
@@ -1230,7 +1249,8 @@ def fix_heard(words: list, talk: str = "", title: str = "") -> list:
                               talk=_safe(talk, 3000) or "(none)",
                               passage=_safe(" ".join(w["w"] for w in words), 4000), n=len(words),
                               words="\n".join(f"{i}: {_safe(w['w'], 60)}" for i, w in enumerate(words)))
-    out, _model, _tokens = ask_ai(prompt, FIX_SCHEMA, purpose="Clip: proofreading the captions", temperature=0.0)
+    out, _model, _tokens = ask_ai(prompt, FIX_SCHEMA, purpose="Clip: proofreading the captions",
+                                  temperature=0.0, cheap=True)
     if not isinstance(out, list) or len(out) != len(words):
         return words
 
@@ -1434,8 +1454,14 @@ def listen(audio: tuple, pcm, dur: float, a: float, b: float, min_len: int, max_
             raise RuntimeError(f"Invalid clip timestamps from audio alignment: start ({start_t:.2f}s) "
                                f"must be before end ({end_t:.2f}s).")
     new_hook = hook_text(out.get("hook")) if heading and isinstance(out.get("hook"), str) else ""
+    kept = [w for w in words if start_t - 0.2 <= w["s"] < end_t]
+    if len(kept) < 2:
+        # Words existed somewhere in the sound but none in the chosen
+        # cut: that is not a successful listen, and the caller must
+        # fall back rather than caption the clip with nothing.
+        raise NoSpeech("The AI heard nobody talking in this clip.")
     return {"start": start_t, "end": end_t, "lang": lang,
-            "words": [w for w in words if start_t - 0.2 <= w["s"] < end_t],
+            "words": kept,
             "hook": new_hook if 2 <= len(new_hook.split()) <= 10 else ""}
 
 
@@ -1614,7 +1640,7 @@ def _fix_caption_words(words: list, title: str = "", lang: str = "") -> list:
            if title else "")
         + f"\nWords ({len(words)}):\n{numbered}")
     try:
-        out, _model, _tokens = ask_ai(prompt, FIX_SCHEMA, purpose="Caption wording fix")
+        out, _model, _tokens = ask_ai(prompt, FIX_SCHEMA, purpose="Caption wording fix", cheap=True)
     except Exception:  # noqa: BLE001 - the words as heard
         return words
     if not isinstance(out, list) or len(out) != len(words):

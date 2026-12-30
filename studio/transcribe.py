@@ -35,8 +35,12 @@ _lock = threading.Lock()
 
 
 def _env_int(name: str, fallback) -> int:
-    """An integer setting, or ``fallback`` when unset/empty."""
-    return int(os.environ.get(name) or fallback)
+    """An integer setting, or ``fallback`` when unset/empty/not a number.
+    A typo in the environment must never stop the app importing."""
+    try:
+        return int(os.environ.get(name) or fallback)
+    except (TypeError, ValueError):
+        return int(fallback)
 
 
 # Several copies of the speech model, each on a few cores, instead of one
@@ -45,17 +49,19 @@ def _env_int(name: str, fallback) -> int:
 # inside it. On a small machine (under 8 cores) this is still one copy.
 _CPUS = os.cpu_count() or 4
 PROVIDER = os.environ.get("CLIPVAULT_STUDIO_ASR_PROVIDER", "cpu").strip().lower() or "cpu"
-THREADS = _env_int("CLIPVAULT_STUDIO_ASR_THREADS", 4 if _CPUS >= 8 else max(2, _CPUS - 2))
+THREADS = max(1, _env_int("CLIPVAULT_STUDIO_ASR_THREADS", 4 if _CPUS >= 8 else max(2, _CPUS - 2)))
 # With a graphics-card machine configured, this machine's processors only
 # stand in while it is away: one copy, so captions here never take more
 # than a few cores from recordings and the website. Without one, use
 # every core this machine can spare.
 _STAND_IN_ONLY = PROVIDER != "cpu" or bool(os.environ.get("CLIPVAULT_STUDIO_ASR_URL", "").strip())
-COPIES = _env_int(
+# At least one copy, always: zero copies can never be made, so every
+# transcription would wait for one for ever.
+COPIES = max(1, _env_int(
     "CLIPVAULT_STUDIO_ASR_COPIES",
     1 if _STAND_IN_ONLY else max(1, _CPUS // THREADS) if _CPUS >= 8 else 1,
-)
-IDLE = _env_int("CLIPVAULT_STUDIO_ASR_IDLE_MINUTES", 15) * 60  # unused this long: put away
+))
+IDLE = max(0, _env_int("CLIPVAULT_STUDIO_ASR_IDLE_MINUTES", 15)) * 60  # unused this long: put away
 
 # Pieces decoded together locally. Measured: no faster on CPU, since each
 # piece already uses every core, so one at a time -- which also keeps the
@@ -471,7 +477,19 @@ def _decode_remote(pieces: list, lang: str = fetch_model.DEFAULT) -> list:
     got = body["pieces"]
     if len(got) != len(pieces):
         raise ValueError("wrong number of pieces came back")
-    return [(piece["tokens"], piece["timestamps"]) for piece in got]
+    # The shape is checked here, inside the caller's fallback: a reply
+    # with broken pieces must mean "decode here instead", not a crash
+    # later when the words are built from it.
+    checked = []
+    for piece in got:
+        tokens, stamps = piece["tokens"], piece["timestamps"]
+        if not isinstance(tokens, list) or not isinstance(stamps, list) \
+                or not all(isinstance(t, str) for t in tokens) \
+                or not all(isinstance(s, (int, float)) and s == s and abs(s) != float("inf")
+                           for s in stamps):
+            raise ValueError("the other machine sent back broken pieces")
+        checked.append((tokens, stamps))
+    return checked
 
 
 # --------------------------------------------------------------------------

@@ -159,7 +159,7 @@ def _when(at) -> float:
     minute's slack for a slow click)."""
     try:
         t = float(at)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError("Pick a date and time for this post.")
     if t != t or t < time.time() - 60:
         raise ValueError("That time has already passed. Pick a time from now on.")
@@ -621,6 +621,14 @@ def cancel(pid):
 def retry(pid):
     with _lock:
         p = _own_post(pid, ("failed", "cancelled"), "Only failed or cancelled posts can be retried.")
+        # The same clip may have been queued for this account again
+        # since (cancelling frees it): retrying the old record as well
+        # would post it twice.
+        if any(other is not p and other["job"] == p["job"] and other["clip"] == p["clip"]
+               and other["account"] == p["account"]
+               and other["status"] in OPEN + ("posted",) for other in _mine()):
+            raise ValueError("This clip is already queued for that account, "
+                             "so this old post can't be retried as well.")
         p.update(status="scheduled", due_at=time.time(), tries=0, error=None)
         _save()
     _mirror(p)
@@ -688,7 +696,7 @@ def schedule(start, end) -> dict:
     Cancelled ones are included so the page can show them when asked."""
     try:
         start, end = float(start), float(end)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError("Pick the days to show.")
     if not (start == start and end == end) or end <= start or end - start > 62 * 86400:
         raise ValueError("Show at most two months at a time.")

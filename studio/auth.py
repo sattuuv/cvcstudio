@@ -159,7 +159,7 @@ def _create(email: str, name: str, password_hash=None, google_sub=None):
     server (``python -m studio.admin grant <email>``), never at sign-up.
     """
     email = _normalise(email)
-    if not EMAIL_RE.match(email):
+    if len(email) > 254 or not EMAIL_RE.match(email):
         raise AuthError("Enter a valid email address.")
     uid = "u_" + secrets.token_hex(8)
     with db.engine.begin() as c:
@@ -217,6 +217,11 @@ def change_password(uid: str, current: str, new: str, keep_token: str = ""):
         c.execute(db.sessions.delete().where(
             db.sessions.c.user_id == uid,
             db.sessions.c.token_hash != _token_hash(keep_token)))
+        # A reset link asked for before the change dies with the old
+        # password too, or changing it after a compromise secures nothing.
+        c.execute(db.email_tokens.delete().where(
+            db.email_tokens.c.user_id == uid,
+            db.email_tokens.c.purpose == "reset"))
     forget(uid)
 
 
@@ -329,6 +334,11 @@ def reset_password(token: str, new: str):
     # password does not burn the one working link.
     _check_password_rules(new)
     uid = _use_link(token, "reset")
+    u = get_user(uid)
+    if u is None or u.disabled:
+        # The link is spent either way: a disabled account's password
+        # must not change under the admin who switched it off.
+        raise AuthError("This account has been disabled.")
     with db.engine.begin() as c:
         c.execute(db.users.update().where(db.users.c.id == uid)
                   .values(password_hash=hash_password(new)))
@@ -347,7 +357,9 @@ def local_user():
     """With accounts switched off there is nothing to sign in to: everything
     belongs to one built-in owner who may do everything. If accounts were
     used here before, the oldest one becomes the owner, so nothing they made
-    is lost when sign-in is turned off."""
+    is lost when sign-in is turned off. The owner powers live in memory
+    only: turning accounts back on must find that account exactly as it
+    was, not silently promoted (or un-disabled) for good."""
     global _local
     if _local is not None:
         return _local
@@ -360,12 +372,14 @@ def local_user():
             uid = LOCAL_ID
         else:
             uid = u.id
-            if not u.is_admin or u.disabled:
-                c.execute(db.users.update().where(db.users.c.id == uid)
-                          .values(is_admin=True, disabled=False))
     config.user_dir(uid).mkdir(parents=True, exist_ok=True)
     mark_verified(uid)
-    _local = get_user(uid)
+    row = get_user(uid)
+    if row.is_admin and not row.disabled:
+        _local = row
+    else:
+        from types import SimpleNamespace
+        _local = SimpleNamespace(**{**row._mapping, "is_admin": True, "disabled": False})
     return _local
 
 
@@ -547,6 +561,9 @@ def google_finish(code: str, state: str):
             c.execute(db.users.update().where(db.users.c.id == u.id)
                       .values(google_sub=sub, password_hash=None))
             c.execute(db.sessions.delete().where(db.sessions.c.user_id == u.id))
+            c.execute(db.email_tokens.delete().where(
+                db.email_tokens.c.user_id == u.id,
+                db.email_tokens.c.purpose == "reset"))
     picture = info.get("picture") or ""
     if u is not None:
         forget(u.id)

@@ -114,19 +114,27 @@ def _normalise(c: dict) -> dict:
     budget_left = _number(c.get("budget_left"))
     if budget_left is None:
         budget_left = _number(c.get("budget_remaining"))
+    min_views = _number(c.get("min_views"))
+    if min_views is None:
+        min_views = _number(c.get("minViews"), 0)
+    from urllib.parse import quote
     return {
         "id": cid,
         "name": _text(c.get("name"), c.get("campaign_name")) or cid,
         "creator": _text(c.get("creator"), c.get("creator_name")),
         "platforms": _platforms(c.get("platforms")),
-        "rpm": _number(c.get("rpm"), 0.0),
-        "budget": _number(c.get("budget"), 0.0),
+        "rpm": max(0.0, _number(c.get("rpm"), 0.0)),
+        "budget": max(0.0, _number(c.get("budget"), 0.0)),
         "budget_left": budget_left,
-        "min_views": int(_number(c.get("min_views") or c.get("minViews"), 0)),
+        "min_views": max(0, int(min_views)),
         "is_active": _is_active(c),
-        "logo_url": _pic(c.get("logo_url") or c.get("logoUrl"), 160),
-        "thumbnail_url": _pic(c.get("thumbnail_url") or c.get("thumbnailUrl"), 640),
-        "url": _safe_url(c.get("url")) or f"{SITE}/dashboard/campaigns/{cid}",
+        # Each spelling is tried in turn: a broken first address must
+        # not hide a working second one.
+        "logo_url": _pic(c.get("logo_url"), 160) or _pic(c.get("logoUrl"), 160),
+        "thumbnail_url": _pic(c.get("thumbnail_url"), 640) or _pic(c.get("thumbnailUrl"), 640),
+        # The id is quoted into the address: one carrying "/" or ".."
+        # must stay a single path piece, never climb to another page.
+        "url": _safe_url(c.get("url")) or f"{SITE}/dashboard/campaigns/{quote(cid, safe='')}",
     }
 
 

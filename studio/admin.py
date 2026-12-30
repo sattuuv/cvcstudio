@@ -245,20 +245,26 @@ def user_detail(uid: str) -> dict:
 
 def set_disabled(admin, uid: str, off) -> dict:
     """Switch an account off (signed out everywhere at once) or back on.
-    An admin can do neither to themselves nor to another admin."""
+    An admin cannot switch off themselves or another admin, but switching
+    one back on is allowed, or a disabled admin could never return."""
     if not isinstance(off, bool):
         raise Refused("Bad request.")
     with db.engine.begin() as c:
         target = c.execute(sa.select(db.users).where(db.users.c.id == uid)).first()
         if not target:
             raise Refused("No such account", 404)
-        if target.id == admin.id:
+        if off and target.id == admin.id:
             raise Refused("You can't disable your own account.")
-        if target.is_admin:
+        if off and target.is_admin:
             raise Refused("Admin accounts can't be disabled from here.")
         c.execute(db.users.update().where(db.users.c.id == uid).values(disabled=off))
         if off:
             c.execute(db.sessions.delete().where(db.sessions.c.user_id == uid))
+            # Reset links die too: disabling a compromised account must
+            # not leave a live link that changes its password.
+            c.execute(db.email_tokens.delete().where(
+                db.email_tokens.c.user_id == uid,
+                db.email_tokens.c.purpose == "reset"))
         _log(c, admin.id, "disable" if off else "enable", uid)
     from . import auth
     auth.forget(uid)

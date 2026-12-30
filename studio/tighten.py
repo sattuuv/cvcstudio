@@ -211,7 +211,9 @@ def chosen(cuts, ids) -> list:
 # ------------------------------------------------------------- remapping
 
 def _spans(cuts) -> list:
-    """Cut spans as sorted (start, end), from proposals or stored pairs."""
+    """Cut spans as sorted, merged (start, end), from proposals or stored
+    pairs. Overlapping spans become one, so the shared stretch is only
+    ever taken out once when times are remapped."""
     spans = []
     for cut in cuts or []:
         try:
@@ -221,9 +223,15 @@ def _spans(cuts) -> list:
                 a, b = float(cut[0]), float(cut[1])
         except (TypeError, ValueError, KeyError, IndexError):
             continue
-        if b > a:
+        if b > a and math.isfinite(a) and math.isfinite(b):
             spans.append((a, b))
-    return sorted(spans)
+    merged = []
+    for a, b in sorted(spans):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
 
 
 def map_time(t: float, cuts) -> float:

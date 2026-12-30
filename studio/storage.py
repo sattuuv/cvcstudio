@@ -74,6 +74,8 @@ def pending() -> str:
         chosen = json.loads(config.STORAGE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
+    if not isinstance(chosen, dict):
+        return ""
     path = str(chosen.get("path") or "")
     if path and Path(path).resolve() != config.DATA_DIR.resolve():
         return path

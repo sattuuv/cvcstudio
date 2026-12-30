@@ -152,7 +152,11 @@ def summary(creator_names: dict) -> dict:
 
     # The last thirty local days, oldest first, every day present even
     # when nothing happened on it -- the chart should show the gaps.
-    days = [_day(now - _DAY * back) for back in range(29, -1, -1)]
+    # Calendar days, not 24-hour steps: across a clock change a fixed
+    # step skips a day (or repeats one) and its tokens vanish.
+    from datetime import date, timedelta
+    today = date.fromtimestamp(now)
+    days = [(today - timedelta(days=back)).isoformat() for back in range(29, -1, -1)]
     daily = {day: [0, 0] for day in days}  # day -> [tokens, calls]
 
     with db.engine.connect() as conn:

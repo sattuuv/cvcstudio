@@ -171,6 +171,10 @@ def _too_big_words(path: str) -> str:
     return "That request is too large."
 
 
+_uploading: dict = {}        # user id -> single-file uploads in flight right now
+_uploading_lock = threading.Lock()
+
+
 class Gate:
     """Runs before every request: finds the signed-in user, blocks what
     needs sign-in, blocks cross-site form posts, caps upload size and
@@ -184,6 +188,7 @@ class Gate:
             return await self.inner(scope, receive, send)
         req = Request(scope)
         path, method = scope["path"], scope["method"]
+        uploading = None       # user id while a single-file upload is in flight
 
         async def deny(status, msg, redirect=None):
             no_keep = {"Cache-Control": "private, no-store"}  # never kept by a browser or CDN
@@ -279,6 +284,19 @@ class Gate:
                 await run_in_threadpool(allowed)
             except HTTPException as e:
                 return await deny(e.status_code, e.detail)
+            if path == "/api/upload":
+                # The slot check above only sees videos already created:
+                # parallel uploads all pass it before any of them becomes
+                # a job, spooling whole files to disk meanwhile. Count
+                # the ones in flight and refuse past the same limit,
+                # before a byte of this one is accepted.
+                with _uploading_lock:
+                    if _uploading.get(user.id, 0) >= config.MAX_ACTIVE_JOBS_PER_USER:
+                        return await deny(429, f"You already have "
+                                               f"{config.MAX_ACTIVE_JOBS_PER_USER} uploads in "
+                                               "progress. Wait for one to finish.")
+                    _uploading[user.id] = _uploading.get(user.id, 0) + 1
+                uploading = user.id
 
         if user and path.startswith("/api/") and not auth.seen_recently(user.id):
             await run_in_threadpool(auth.touch, user.id)
@@ -331,6 +349,13 @@ class Gate:
                     return await JSONResponse(quick)(scope, receive, send_with_headers)
             await self.inner(scope, receive, send_with_headers)
         finally:
+            if uploading:
+                with _uploading_lock:
+                    left = _uploading.get(uploading, 1) - 1
+                    if left > 0:
+                        _uploading[uploading] = left
+                    else:
+                        _uploading.pop(uploading, None)
             ctx._uid.reset(token)
 
 
@@ -865,9 +890,12 @@ def change_password(request: Request, body: dict = Body(...)):
 
 
 @app.get("/auth/google/start")
-def google_start(next: str = "/app"):
+def google_start(request: Request, next: str = "/app"):
     if not auth.google_ready():
         _fail(404)
+    # Unthrottled, this link could be flooded to push other people's
+    # sign-ins out of the remembered-states cap.
+    _throttle("gstart:" + _ip(request), 30, 600)
     url, state = auth.google_url(next)
     resp = RedirectResponse(url)
     # the sign-in can only be finished by the browser that started it
@@ -1236,7 +1264,14 @@ def create_from_file(file: UploadFile = File(...), options: str = Form("{}"),
             _fail(400, "Those options aren't valid.")
         _disk.pop(ctx.uid(), None)
         dest = jobs.job_dir(job["id"]) / ("source" + ext)
-        shutil.move(str(tmp), dest)
+        try:
+            shutil.move(str(tmp), dest)
+        except OSError:
+            # No half-made video left queued for ever with its file gone:
+            # the job goes, and the person is told to try again.
+            jobs.delete(job["id"])
+            _fail(507, "There wasn't room to save this file. "
+                       "Delete some older videos and try again.")
     finally:
         tmp.unlink(missing_ok=True)
     job["source"]["path"] = str(dest)
@@ -1332,21 +1367,26 @@ def upload_start(body: dict = Body(...)):
     except (ValueError, TypeError):
         _fail(400, "Those options aren't valid.")
     _quota()  # after validation; also refreshes the disk total checked next
-    if _disk.get(ctx.uid(), (0, 0))[1] + size > config.MAX_USER_GB * 1e9:
-        _fail(507, "There isn't room for this file in your storage. "
-                   "Delete some older videos to make room.")
     _up_sweep()
-    mine = 0
+    mine, reserved = 0, 0
     for d in _up_root().glob("up-*"):
         try:
-            if (_up_meta(d) or {}).get("user") != ctx.uid():
+            meta = _up_meta(d) or {}
+            if meta.get("user") != ctx.uid():
                 continue
             if time.time() - _up_active(d) > UP_IDLE_SEC:
                 shutil.rmtree(d, ignore_errors=True)
             else:
                 mine += 1
-        except OSError:
+                # Uploads already in flight have claimed their space:
+                # starting several at once must not each pass the
+                # storage check as if the others were not coming.
+                reserved += int(meta.get("size") or 0)
+        except (OSError, TypeError, ValueError):
             pass
+    if _disk.get(ctx.uid(), (0, 0))[1] + reserved + size > config.MAX_USER_GB * 1e9:
+        _fail(507, "There isn't room for this file in your storage. "
+                   "Delete some older videos to make room.")
     if mine >= config.MAX_ACTIVE_JOBS_PER_USER:
         _fail(429, f"You already have {mine} uploads in progress. Let one finish first.")
     part = config.UPLOAD_PART_MB * 1024 * 1024
@@ -2925,6 +2965,7 @@ def _back(**q):
 def connect_start(request: Request, platform: str):
     if platform not in accounts.PLATFORM_NAMES:
         _fail(404)
+    _throttle("connect:" + ctx.uid(), 30, 600)
     if not accounts.app_open(platform) and not getattr(_me(request), "is_admin", False):
         return _back(connect_error=f"Connecting {accounts.PLATFORM_NAMES[platform]} isn't "
                                    "open to everyone here yet. An admin can open it in "
