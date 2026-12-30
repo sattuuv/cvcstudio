@@ -90,6 +90,10 @@ remap_cuts = [{"start": 3.15, "end": 4.85}, {"start": 5.17, "end": 5.63}]
 record("a moment inside a cut lands where playback resumes",
        near(tighten.map_time(4.0, remap_cuts), 3.15)
        and near(tighten.map_time(6.0, remap_cuts), 6.0 - 1.7 - 0.46))
+record("overlapping stored cuts are taken out once, not twice",
+       near(tighten.map_time(10.0, [(2, 5), (4, 7)]), 5.0)
+       and tighten.remap_words([{"w": "hi", "s": 8.0, "e": 9.0}], [(2, 5), (4, 7)])
+       == [{"w": "hi", "s": 3.0, "e": 4.0}])
 moved = tighten.remap_words(words, remap_cuts)
 by_word = {w["w"]: w for w in moved}
 record("caption words: the filler goes, later words move earlier by the cuts",

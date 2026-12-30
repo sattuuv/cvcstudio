@@ -98,8 +98,8 @@ def _long(value, limit) -> str:
 def _platforms(values) -> list:
     """Known platforms only, in their order, each once, at most six."""
     seen, out = set(), []
-    for value in values or []:
-        if value in PLATFORMS and value not in seen:
+    for value in values if isinstance(values, (list, tuple)) else []:
+        if isinstance(value, str) and value in PLATFORMS and value not in seen:
             seen.add(value)
             out.append(PLATFORMS[value])
     return out[:6]
@@ -182,7 +182,7 @@ def _payouts(data: dict, conf: dict) -> list:
         if not isinstance(entry, dict):
             continue
         platform = entry.get("platform")
-        if platform not in PLATFORMS or platform in seen:
+        if not isinstance(platform, str) or platform not in PLATFORMS or platform in seen:
             continue
         seen.add(platform)
         pays.append({

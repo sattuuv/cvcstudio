@@ -803,6 +803,24 @@ def _gemini(model, prompt, schema, timeout=None, temperature=0.4,
     return parsed, sent, wrote
 
 
+def _content_text(content) -> str:
+    """The text of an answer, whether it arrived as one string or as a
+    list of parts (some OpenAI-compatible servers answer that way)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(part.get("text") or part.get("content") or "")
+                       for part in content if isinstance(part, dict))
+    return ""
+
+
+def _token_count(value) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 # ------------------------------------------------------------------ OpenAI-compatible wire format
 def _openai_body(r):
     """The answer whether plain JSON or an event stream arrived.
@@ -816,7 +834,7 @@ def _openai_body(r):
         data = _from_events(r.text)
     for choice in data.get("choices") or []:
         message = choice.get("message") or {}
-        if (message.get("content") or "").strip():
+        if _content_text(message.get("content")).strip():
             continue
         for tool_call in message.get("tool_calls") or []:
             arguments = (tool_call.get("function") or {}).get("arguments")
@@ -911,10 +929,10 @@ def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None):
         _fail(reply, model)
     data = _openai_body(reply)
     usage = data.get("usage") or {}
-    sent = int(usage.get("prompt_tokens") or 0)
-    wrote = int(usage.get("completion_tokens") or 0)
+    sent = _token_count(usage.get("prompt_tokens"))
+    wrote = _token_count(usage.get("completion_tokens"))
     first = (data.get("choices") or [{}])[0]
-    text = _without_thinking((first.get("message") or {}).get("content"))
+    text = _without_thinking(_content_text((first.get("message") or {}).get("content")))
     if not text:
         if first.get("finish_reason") == "length":
             raise Unreadable(
@@ -922,7 +940,12 @@ def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None):
                 "Choose a model that doesn't, such as qwen2.5 or llama3.1, on the AI page.",
                 sent, wrote)
         raise Unreadable("The model sent back an empty answer.", sent, wrote)
-    return _parse(text), sent, wrote
+    try:
+        return _parse(text), sent, wrote
+    except AIError as error:
+        # It answered and the tokens were spent: say so, so the usage
+        # record counts them instead of showing a free failure.
+        raise Unreadable(str(error), sent, wrote) from error
 
 
 # ------------------------------------------------------------------ Anthropic wire format
@@ -945,7 +968,11 @@ def _anthropic(model, prompt, schema, timeout=None, temperature=0.4, images=None
     if reply.status_code != 200:
         _fail(reply, model)
     data = reply.json()
-    text = "".join(block.get("text", "") for block in data.get("content", [])
-                   if block.get("type") == "text")
+    text = "".join(str(block.get("text") or "") for block in data.get("content", [])
+                   if isinstance(block, dict) and block.get("type") == "text")
     usage = data.get("usage") or {}
-    return _parse(text), int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+    sent, wrote = _token_count(usage.get("input_tokens")), _token_count(usage.get("output_tokens"))
+    try:
+        return _parse(text), sent, wrote
+    except AIError as error:
+        raise Unreadable(str(error), sent, wrote) from error

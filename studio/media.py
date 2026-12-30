@@ -594,7 +594,12 @@ def _small_playlist(m3u8: str, start: float, end: float, where: Path, pad: float
         return None, 0.0             # not something ffmpeg is sent to
     try:
         asked = urllib.request.Request(m3u8, headers=headers or {})
-        text = urllib.request.urlopen(asked, timeout=30).read().decode("utf-8", "replace")
+        # A playlist is a small text file; anything past a few MB is
+        # not one, and reading it whole would fill memory instead.
+        raw = urllib.request.urlopen(asked, timeout=30).read(4_000_001)
+        if len(raw) > 4_000_000:
+            return None, 0.0
+        text = raw.decode("utf-8", "replace")
     except Exception:  # noqa: BLE001 - no playlist read, no shortcut: yt-dlp takes over
         return None, 0.0
     read = _read_playlist(text)

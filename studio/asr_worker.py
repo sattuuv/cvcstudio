@@ -157,9 +157,21 @@ async def decode(request: Request):
     if lang not in LANGS or not fetch_model.ready(lang):
         raise HTTPException(409, "no model for that language here")
     lengths = _parse_lengths(request)
-    if int(request.headers.get("content-length") or 0) > MAX_BODY:
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > MAX_BODY:
         raise HTTPException(413, "too much")
-    body = await request.body()
+    # Read it in pieces with the cap enforced as it arrives: a chunked
+    # body with no declared length must not be buffered whole first.
+    chunks, got = [], 0
+    async for chunk in request.stream():
+        got += len(chunk)
+        if got > MAX_BODY:
+            raise HTTPException(413, "too much")
+        chunks.append(chunk)
+    body = b"".join(chunks)
     if len(body) != 2 * sum(lengths) or len(body) > MAX_BODY:
         raise HTTPException(400, "lengths do not match the audio")
     pieces = _split_audio(body, lengths)

@@ -329,6 +329,13 @@ verify(
     CLIPVAULT_STUDIO_LOCAL_AI_ANSWER_SECS="20") == ["2", "20.0"])
 verify("OLLAMA_NUM_PARALLEL sizes the slots when ClipVault Studio's own setting is not given",
     read_settings(OLLAMA_NUM_PARALLEL="6")[:1] == ["6"])
+verify("an answer in parts still reads as text",
+       ai._content_text([{"type": "text", "text": "[1,"}, {"type": "text", "text": "2]"}]) == "[1,2]"
+       and ai._content_text(None) == "" and ai._token_count("x") == 0)
+verify("a phrase with no times is skipped, not a crash",
+       brain._phrase_words([{"text": "hi there", "start": None, "end": None},
+                            {"text": "real words", "start": 1.0, "end": 2.0}], 10.0)
+       and brain._phrase_words([{"text": "hi", "start": None, "end": 1.0}], 10.0) == [])
 print("ALL PASSED" if not problems else f'{len(problems)} failed')
 import shutil
 db.engine.dispose()

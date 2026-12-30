@@ -107,6 +107,13 @@ with ctx.as_user(owner.id):
            is_refused(posting.move, tiktok_post["id"], time.time() + DAY))
     verify("...or posted now", is_refused(posting.post_now, tiktok_post["id"]))
 
+    # Queueing the same clip for that account again, then retrying the
+    # cancelled record too, would post it twice: the retry is refused.
+    requeued = posting.enqueue(video, video["clips"][0], ["acc_tt"], at=time.time() + DAY)
+    verify("a cancelled clip can be queued for the account again", len(requeued) == 1)
+    verify("...but then the old cancelled post cannot also be retried",
+           is_refused(posting.retry, tiktok_post["id"]))
+
     youtube_post["status"] = "posted"
     youtube_post["posted_at"] = time.time() - 3600
     week = posting.schedule(time.time() - DAY, time.time() + 7 * DAY)

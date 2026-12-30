@@ -134,6 +134,25 @@ class _FairQueue:
             self.running = max(0, self.running - 1)
             self.cv.notify_all()
 
+    def remove(self, jid) -> bool:
+        """Take a waiting video out of the line (it was cancelled), so a
+        worker never picks it up and a later re-ask cannot run it twice.
+        False when it was not waiting (already running, or never queued)."""
+        with self.cv:
+            for user, line in list(self.lines.items()):
+                kept = collections.deque(item for item in line if item[1] != jid)
+                if len(kept) == len(line):
+                    continue
+                if kept:
+                    self.lines[user] = kept
+                else:
+                    del self.lines[user]
+                    self.turn = collections.deque(u for u in self.turn if u != user)
+                self._moved()
+                self.cv.notify_all()
+                return True
+            return False
+
     # -- telling people where they stand ---------------------------------
     def waiting(self) -> int:
         """How many videos are in line in total."""
@@ -363,10 +382,11 @@ class Cancelled(Exception):
 
 def _set(job, **kw):
     """Update a job and save it. Once cancellation is asked for, the next
-    ordinary update raises Cancelled instead, which is how work in flight
-    learns to stop; the final word (``_final``) and status changes still
-    go through."""
-    if job.get("cancel_asked") and "status" not in kw and not kw.get("_final"):
+    update raises Cancelled instead, which is how work in flight learns
+    to stop; only the final word (``_final``, the cancellation itself)
+    goes through. Status changes are not exempt: a worker finishing a
+    moment after the cancel must not overwrite "Cancelled" with "Done"."""
+    if job.get("cancel_asked") and not kw.get("_final"):
         raise Cancelled()
     kw.pop("_final", None)
     with _lock:
@@ -383,6 +403,7 @@ def cancel(job) -> dict:
     if job.get("kind") == "live" or job.get("status") not in ("queued", "running"):
         raise ValueError("Only a video that is still being made can be cancelled.")
     job["cancel_asked"] = True
+    _q.remove(job["id"])      # waiting in line? out of the line, never started
     for clip in job["clips"]:
         if clip.get("status") in ("queued", "rendering"):
             clip.update(status="dropped", error=None)
@@ -549,7 +570,8 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
     base = _base_options(creator_row, asked, camp)
     if creator_row:                          # the streamer's caption language, unless overridden below
         base["cap_lang"] = creator_row.get("cap_lang") or ""
-    folder.mkdir(parents=True)
+    # Options are checked before the folder is made: a refused video
+    # must not leave an empty folder behind each time it is refused.
     picked = clean_options(options)
     opts = {**base, **picked}
     # The look of its clips: the template picked for this video, else the
@@ -574,6 +596,7 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
            "status": "queued", "stage": "Waiting", "progress": 0.0,
            "title": source.get("name", ""), "uploader": "", "duration": 0,
            "clips": [], "error": None, "ai": {}, "campaign": camp}
+    folder.mkdir(parents=True)
     with _lock:
         _jobs[jid] = job
         _by_user.setdefault(job["user"], {})[jid] = job
@@ -584,7 +607,10 @@ def create(source: dict, options: dict, enqueue=True, creator=None, kind="video"
 
 
 def enqueue(job):
-    """Put a created (or re-asked) job in line, saving it first."""
+    """Put a created (or re-asked) job in line, saving it first. A re-ask
+    ("Clip anyway" after a cancel) is a fresh ask, so an old cancellation
+    no longer applies to it."""
+    job.pop("cancel_asked", None)
     save(job)
     _q.put(("job", job["id"], None), user=job["user"])
 
@@ -1648,6 +1674,12 @@ def _wait_for_clips(job, futures, began, workers):
     pending, given_up = list(futures), 0
     late = "This clip took too long and was stopped. Open it and press Save and re-make to try again."
     while pending:
+        if job.get("cancel_asked"):
+            # Cancelled while clips were being made: stop waiting here
+            # (a render can run for minutes) and let the cancellation
+            # land. Renders still in flight drop their clip at the end
+            # instead of finishing it (see _render_one).
+            return
         still = []
         for future, clip in pending:
             if future.done():
@@ -2553,7 +2585,14 @@ def _worker(quick_only=False):
             except Exception:  # noqa: BLE001 - the log is a nicety; the worker is not
                 traceback.print_exc()
             try:
-                if kind == "job":
+                if kind == "job" and job.get("cancel_asked"):
+                    # It failed after the owner cancelled it: the
+                    # cancellation is the final word, not the failure.
+                    for clip in job["clips"]:
+                        if clip.get("status") in ("queued", "rendering"):
+                            clip.update(status="dropped", error=None)
+                    _set(job, status="error", error=CANCELLED, stage="Cancelled", _final=True)
+                elif kind == "job":
                     for clip in job["clips"]:
                         if clip.get("status") in ("queued", "rendering"):
                             clip.update(status="error", error="The video stopped before this clip was made.")

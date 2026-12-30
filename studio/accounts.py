@@ -252,6 +252,12 @@ def _new_state(platform: str) -> str:
     now = time.time()
     for key in [k for k, v in list(_states.items()) if now - v[1] > _STATE_TTL]:
         _states.pop(key, None)
+    # One person hammering Connect must not grow this without bound
+    # (or slow every later Connect with the sweep above): keep only
+    # their newest few sign-ins in flight, oldest dropped first.
+    mine = sorted((v[1], k) for k, v in _states.items() if v[0] == ctx.uid())
+    for _at, key in mine[:max(0, len(mine) - 19)]:
+        _states.pop(key, None)
     for key in [k for k in list(_pkce) if k not in _states]:   # proofs whose sign-in was abandoned
         _pkce.pop(key, None)
     state = secrets.token_urlsafe(16)

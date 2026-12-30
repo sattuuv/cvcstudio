@@ -16,7 +16,7 @@ os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-export-")
 os.environ["DATABASE_URL"] = ""
 sys.path.insert(0, ".")
 
-from studio import account, auth, clipvault, creators, ctx, db, jobs, posting, templates  # noqa: E402
+from studio import account, auth, clipvault, creators, ctx, db, jobs, posting, safe, templates  # noqa: E402
 
 db.init()
 failures = []
@@ -123,6 +123,21 @@ verify("a javascript: campaign link never reaches the page",
 verify("campaign pictures come through this server, unknown hosts dropped",
        row["logo_url"].startswith("/api/discover/img?") and row["thumbnail_url"] is None,
        str(row))
+odd = clipvault._normalise({"id": "../../admin", "name": "Odd",
+                            "min_views": "abc", "minViews": 5000, "rpm": -3})
+verify("a campaign id cannot climb out of its own address",
+       odd["url"].endswith("/dashboard/campaigns/..%2F..%2Fadmin"), odd["url"])
+verify("a broken min_views falls back to the other spelling, pay never negative",
+       odd["min_views"] == 5000 and odd["rpm"] == 0.0, str(odd))
+verify("a manifest cell a spreadsheet would run as a formula is defused",
+       account._csv_cell("=2+5") == "'=2+5" and account._csv_cell("He said") == "He said")
+verify("a server path with spaces in it is hidden whole",
+       safe.friendly(Exception("failed /srv/users/alice smith/clip.mp4"))
+       == "failed [file]",
+       safe.friendly(Exception("failed /srv/users/alice smith/clip.mp4")))
+verify("a score of 0 is shown, not blanked",
+       "Score: 0" in account.post_text({"title": "v"},
+                                       {"title": "t", "score": 0, "start": 0, "end": 5}))
 
 # Endless numbers from JSON (1e999) fall back instead of crashing.
 verify("an endless template number falls back",
@@ -132,6 +147,13 @@ verify("an endless creator number falls back",
 cleaned = creators._clean({"min_len": float("inf"), "rate_per_1k": float("nan")})
 verify("endless creator fields clean to sane values",
        cleaned["min_len"] == 5 and cleaned["rate_per_1k"] == 0.0, str(cleaned))
+rules = creators._rules({"min_len": float("inf"), "style": ["x"]}, creators.DEFAULTS)
+verify("endless campaign-rule numbers and odd styles fall back, never crash",
+       rules["min_len"] == creators.DEFAULTS["min_len"]
+       and rules["style"] == creators.DEFAULTS["style"], str(rules))
+verify("a not-a-number campaign rate is 0, not the maximum",
+       creators._campaign({"name": "x", "rate": float("nan"),
+                           "color": float("inf")})["rate"] == 0.0)
 
 # The page itself: why-line, campaign check and captions download exist.
 page = Path("web/index.html").read_text(encoding="utf-8")

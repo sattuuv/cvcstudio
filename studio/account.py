@@ -16,6 +16,7 @@ import csv
 import io
 import secrets
 import shutil
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -192,14 +193,48 @@ def post_text(job: dict, clip: dict) -> str:
             ("Caption", clip.get("description") or ""),
             ("Hashtags", tags),
             ("Hook on the clip", clip.get("hook") or ""),
-            ("Score", clip.get("score") or ""),
+            ("Score", "" if clip.get("score") is None else clip.get("score")),
             ("Why this moment", clip.get("reason") or ""),
             ("From the video", job.get("title") or (job.get("source") or {}).get("name") or ""),
             ("Moment", f"{float(clip.get('start') or 0):.1f}s to {float(clip.get('end') or 0):.1f}s")]
     return "\n".join(f"{label}: {value}" for label, value in rows if str(value).strip()) + "\n"
 
 
+def _csv_cell(value):
+    """One manifest cell. Text a spreadsheet would read as a formula
+    (a title starting with = + - or @, say) gets a leading apostrophe,
+    so opening the manifest can never run it."""
+    if isinstance(value, str) and value.lstrip()[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+_zip_building: dict = {}     # user id -> export packs being built right now
+_zip_lock = threading.Lock()
+
+
 def zip_clips(clip_ids: list, limit_gb: float = 4.0) -> Path:
+    """Build one export pack, at most two at a time per person: each is
+    a full copy of the clips on disk, so a burst of parallel downloads
+    must not multiply into tens of GB held at once."""
+    uid = ctx.uid()
+    with _zip_lock:
+        if _zip_building.get(uid, 0) >= 2:
+            raise ValueError("Two clip downloads are already being made. "
+                             "Wait for one to finish, then try again.")
+        _zip_building[uid] = _zip_building.get(uid, 0) + 1
+    try:
+        return _zip_clips_build(clip_ids, limit_gb)
+    finally:
+        with _zip_lock:
+            left = _zip_building.get(uid, 1) - 1
+            if left > 0:
+                _zip_building[uid] = left
+            else:
+                _zip_building.pop(uid, None)
+
+
+def _zip_clips_build(clip_ids: list, limit_gb: float = 4.0) -> Path:
     """One .zip of finished clips, for downloading many at once.
 
     Each clip travels as a small pack: the video, its captions (.srt,
@@ -257,13 +292,15 @@ def zip_clips(clip_ids: list, limit_gb: float = 4.0) -> Path:
             if srt:
                 bundle.writestr(stem + ".srt", srt)
             bundle.writestr(stem + ".txt", post_text(job, clip))
-            writer.writerow([name, clip.get("title") or "", clip.get("hook") or "",
-                             clip.get("score") or "", clip.get("reason") or "",
+            writer.writerow([_csv_cell(name), _csv_cell(clip.get("title") or ""),
+                             _csv_cell(clip.get("hook") or ""),
+                             "" if clip.get("score") is None else clip.get("score"),
+                             _csv_cell(clip.get("reason") or ""),
                              clip.get("start") or 0, clip.get("end") or 0,
                              round(float(clip.get("end") or 0) - float(clip.get("start") or 0), 1),
-                             " ".join("#" + str(t).lstrip("#")
-                                      for t in (clip.get("hashtags") or [])),
-                             job.get("title") or ""])
+                             _csv_cell(" ".join("#" + str(t).lstrip("#")
+                                                for t in (clip.get("hashtags") or []))),
+                             _csv_cell(job.get("title") or "")])
         bundle.writestr("manifest.csv", manifest.getvalue())
     return out
 

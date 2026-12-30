@@ -73,6 +73,8 @@ record(
     "the note goes to the AI, made safe",
     "the moment he talks about his dad ‹now>" in captured["prompts"][-1],
 )
+record("the answer schema declares the match mark the prompt asks for",
+       brain.SCHEMA["items"]["properties"].get("match") == {"type": "BOOLEAN"})
 record("only matching moments are kept", [clip["hook"] for clip in clips] == ["Dad"], clips)
 record(
     "...the best others are kept aside",

@@ -11,8 +11,12 @@ import re
 __all__ = ["NO_FORMATS", "DOWNLOAD", "download_reason", "friendly"]
 
 # A path on the server's disk: never the user's business, and it can carry
-# other people's folder names with it.
-_PATH = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]*[\\/][^\s'\"]+")
+# other people's folder names with it. Folder names may hold spaces
+# ("alice smith/clip.mp4"), so a path ending in a file extension is
+# matched whole, spaces and all; the plainer form covers the rest.
+_PATH = re.compile(
+    r"(?:[A-Za-z]:)?[\\/][^'\"\n]*?\.[A-Za-z0-9]{1,8}(?=$|[\s'\".,;:)\]])"
+    r"|(?:[A-Za-z]:)?[\\/][^\s'\"]*[\\/][^\s'\"]+")
 # Terminal colour/escape sequences that rode along in a tool's output.
 _COLOURS = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # yt-dlp's own wording, meant for its developers rather than for users.

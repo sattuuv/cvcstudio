@@ -75,6 +75,39 @@ with ctx.as_user(account.id):
     )
     verify("a video that is no longer being made can't be cancelled", second_attempt, "refused")
 
+    # A worker finishing a moment after the cancel must not overwrite
+    # "Cancelled" with "Done" (status changes are not exempt).
+    try:
+        jobs._set(video, status="done", stage="Done", progress=1.0)
+        final_result = "overwritten"
+    except jobs.Cancelled:
+        final_result = "kept cancelled"
+    verify("a late finish cannot overwrite the cancellation",
+           (final_result, video["status"]), ("kept cancelled", "error"))
+
+    # Asking again ("Clip anyway") is a fresh ask: the old cancellation
+    # no longer applies, so the pipeline steps run again.
+    jobs.enqueue(video)
+    try:
+        jobs._set(video, stage="Looking again")
+        reask_result = "kept going"
+    except jobs.Cancelled:
+        reask_result = "stopped"
+    verify("re-asking after a cancel runs again", reask_result, "kept going")
+    jobs._q.remove(video["id"])
+
+    # A video cancelled while waiting leaves the line at once, so no
+    # worker ever starts it (and a re-ask cannot run it twice).
+    waiting_video = jobs.create(
+        {"type": "url", "url": "https://www.youtube.com/watch?v=abcdefghijk", "name": "y"},
+        {},
+        enqueue=True,
+    )
+    in_line = jobs._q.waiting()
+    jobs.cancel(waiting_video)
+    verify("a cancelled waiting video leaves the line",
+           jobs._q.waiting(), in_line - 1)
+
     recording = jobs.create(
         {"type": "url", "url": "https://www.twitch.tv/x", "name": "x"},
         {},

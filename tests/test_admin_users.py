@@ -12,7 +12,7 @@ os.environ["CLIPVAULT_STUDIO_DATA"] = tempfile.mkdtemp(prefix="pc-adm-")
 os.environ["DATABASE_URL"] = ""
 sys.path.insert(0, ".")
 
-from studio import admin, db  # noqa: E402
+from studio import admin, auth, db  # noqa: E402
 
 
 class Verdicts:
@@ -109,6 +109,47 @@ def main():
         admin.user_list(sort="password_hash")["users"][0]["email"],
         "person2599@example.com",
     )
+
+    # Reset links die with the password they were asked under, and with
+    # the account being switched off: neither containment may leave a
+    # live link that changes the password afterwards.
+    actor_id = "u_0000000000000005"      # the seeded admin (person5)
+    from types import SimpleNamespace
+    actor = SimpleNamespace(id=actor_id)
+    victim, _first = auth.signup("victim@example.com", "first-password-1")
+    stale_link = auth._make_link(victim.id, "reset", 3600)
+    auth.change_password(victim.id, "first-password-1", "second-password-2")
+    try:
+        auth.reset_password(stale_link, "attacker-password-3")
+        stale_result = "accepted"
+    except auth.AuthError:
+        stale_result = "refused"
+    verdicts.expect_equal("a reset link from before a password change is dead",
+                          stale_result, "refused")
+
+    off_link = auth._make_link(victim.id, "reset", 3600)
+    admin.set_disabled(actor, victim.id, True)
+    try:
+        auth.reset_password(off_link, "attacker-password-3")
+        off_result = "accepted"
+    except auth.AuthError:
+        off_result = "refused"
+    verdicts.expect_equal("a reset link cannot change a disabled account",
+                          off_result, "refused")
+    admin.set_disabled(actor, victim.id, False)
+    verdicts.expect_equal("the disabled account's password is unchanged",
+                          auth.login("victim@example.com", "second-password-2").id,
+                          victim.id)
+
+    # A disabled admin can be switched back on (disabling one from here
+    # stays refused).
+    import sqlalchemy as sa
+    with db.engine.begin() as c:
+        c.execute(db.users.update().where(db.users.c.id == actor_id)
+                  .values(disabled=True))
+    verdicts.expect_equal("a disabled admin can be switched back on",
+                          admin.set_disabled(actor, actor_id, False),
+                          {"ok": True, "disabled": False})
 
     print("ALL PASSED" if not verdicts.missed else f"{len(verdicts.missed)} failed")
     db.engine.dispose()

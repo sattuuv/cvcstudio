@@ -170,8 +170,12 @@ def _unpack(archive, into) -> None:
     has no fingerprint to check against).
     """
     root = into.resolve()
+    total = 0
     with tarfile.open(archive, "r:bz2") as bundle:
-        for member in bundle.getmembers():
+        members = bundle.getmembers()
+        if len(members) > 2000:
+            raise ValueError("the model archive holds far too many files")
+        for member in members:
             parts = PurePosixPath(member.name).parts
             if not parts or not (member.isfile() or member.isdir()):
                 continue
@@ -180,6 +184,13 @@ def _unpack(archive, into) -> None:
             target = (root / member.name).resolve()
             if target != root and root not in target.parents:
                 continue
+            # A model is a few hundred MB; an archive unpacking to far
+            # more than that is a bomb, not a model. Modes are stripped
+            # of setuid/setgid/executable bits on the way out.
+            total += max(0, member.size)
+            if total > 4_000_000_000:
+                raise ValueError("the model archive unpacks to far too much")
+            member.mode = 0o755 if member.isdir() else 0o644
             bundle.extract(member, into)
 
 

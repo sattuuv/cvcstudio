@@ -219,12 +219,12 @@ def _rules(raw, base: dict) -> dict:
     for key, (lo, hi) in RULE_NUM.items():
         try:
             out[key] = max(lo, min(hi, int(float(raw[key]))))
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):   # 1e999 is infinity
             out[key] = max(lo, min(hi, int(base.get(key, DEFAULTS[key]))))
     for key, allowed in (("style", render.STYLES), ("layout", render.LAYOUTS)):
-        if raw.get(key) in allowed:
+        if isinstance(raw.get(key), str) and raw.get(key) in allowed:
             out[key] = raw[key]
-        elif base.get(key) in allowed:
+        elif isinstance(base.get(key), str) and base.get(key) in allowed:
             out[key] = base[key]
         else:
             out[key] = DEFAULTS[key]
@@ -263,12 +263,13 @@ def _campaign(entry: dict, base: dict = None):
         for field in ("key", "id", "url", "thumb", "logo"))
 
     try:
-        rate = max(0.0, min(1000.0, float(entry.get("rate") or 0)))
-    except (TypeError, ValueError):
+        rate = float(entry.get("rate") or 0)
+        rate = max(0.0, min(1000.0, rate)) if rate == rate and abs(rate) != float("inf") else 0.0
+    except (TypeError, ValueError, OverflowError):
         rate = 0.0
     try:
         color = int(entry["color"]) if entry.get("color") is not None else -1
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         color = -1
 
     brief = str(entry.get("brief") or "").replace("\r\n", "\n").replace("\r", "\n")
