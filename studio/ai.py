@@ -339,12 +339,12 @@ def _usable(found: list, base: str, k: str) -> list:
 
     def ask(model_id):
         try:
-            reply = httpx.post(f"{base}/{_gem(model_id)}:generateContent",
-                               headers={"x-goog-api-key": k}, timeout=CHECK_WAIT,
-                               json={"contents": [{"parts": [{"text": "ok"}]}],
-                                     "generationConfig": {"maxOutputTokens": 1}})
+            reply = _post(f"{base}/{_gem(model_id)}:generateContent",
+                          {"contents": [{"parts": [{"text": "ok"}]}],
+                           "generationConfig": {"maxOutputTokens": 1}},
+                          {"x-goog-api-key": k}, _deadline(CHECK_WAIT, CHECK_WAIT))
             return reply.status_code
-        except httpx.HTTPError:
+        except (httpx.HTTPError, AIError):
             return 0                     # slow is not proof it cannot be used
 
     pool = ThreadPoolExecutor(32)
@@ -544,6 +544,55 @@ def _fail(r, model):
                   daily=limited and bool(re.search(r"PerDay|per day|daily", r.text or "", re.I)))
 
 
+# ------------------------------------------------------------------ one total deadline
+# httpx's timeout bounds each socket operation separately, so a service
+# that drips one chunk just inside the read timeout can hold a call far
+# past the budget the caller asked for -- and every retry (a refused
+# optional setting, a schema-less re-ask) used to start a fresh full
+# timeout, multiplying a 45s live budget several times over. Every AI
+# answer is therefore streamed against ONE monotonic deadline shared by
+# all attempts of that call, and capped: an answer is JSON, not a film.
+_MAX_ANSWER = 16_000_000
+
+
+class _Answer:
+    """The parts of an httpx reply the callers use, already read."""
+
+    def __init__(self, status_code, headers, text):
+        self.status_code, self.headers, self.text = status_code, headers, text
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def _post(url, body, headers, deadline):
+    """POST ``body`` as JSON, answer fully read by ``deadline``
+    (monotonic) or httpx.ReadTimeout. The per-operation timeout handed
+    to httpx is whatever budget remains, so connect/write/read each
+    shrink as the deadline approaches instead of restarting."""
+    import time
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise httpx.ReadTimeout("The AI service took too long to answer.")
+    with httpx.stream("POST", url, json=body, headers=headers,
+                      timeout=remaining) as reply:
+        pieces, got = [], 0
+        for chunk in reply.iter_bytes(65536):
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout("The AI service took too long to answer.")
+            pieces.append(chunk)
+            got += len(chunk)
+            if got > _MAX_ANSWER:
+                raise AIError("The AI service sent an unexpectedly large answer.")
+        return _Answer(reply.status_code, reply.headers,
+                       b"".join(pieces).decode("utf-8", "replace"))
+
+
+def _deadline(timeout, default):
+    import time
+    return time.monotonic() + (timeout or default)
+
+
 # ------------------------------------------------------------------ reading JSON answers
 def _json_schema(s):
     """Gemini's schema spelling (ARRAY, OBJECT...) as ordinary JSON Schema."""
@@ -715,7 +764,7 @@ def word_times(audio: tuple, lang: str = "", timeout: float = 180):
                        "mime_type": audio[1]}]}
     url = (os.environ.get("CLIPVAULT_STUDIO_AI_INTERACTIONS", "").strip()
            or base_url().rsplit("/models", 1)[0] + "/interactions")
-    reply = httpx.post(url, json=body, headers={"x-goog-api-key": key()}, timeout=timeout)
+    reply = _post(url, body, {"x-goog-api-key": key()}, _deadline(timeout, 180))
     if reply.status_code != 200:
         _fail(reply, model)
     data = reply.json()
@@ -761,8 +810,8 @@ def see(prompt: str, image: bytes, timeout: float | None = None) -> tuple[str, i
         body = {"contents": [{"role": "user", "parts": [
             {"text": prompt},
             {"inline_data": {"mimeType": "image/jpeg", "data": encoded}}]}]}
-        reply = httpx.post(f"{base_url()}/{_gem(model)}:generateContent", json=body,
-                           headers={"x-goog-api-key": key()}, timeout=timeout or 120)
+        reply = _post(f"{base_url()}/{_gem(model)}:generateContent", body,
+                      {"x-goog-api-key": key()}, _deadline(timeout, 120))
         if reply.status_code != 200:
             _fail(reply, model)
         data = reply.json()
@@ -775,8 +824,9 @@ def see(prompt: str, image: bytes, timeout: float | None = None) -> tuple[str, i
                     {"type": "image",
                      "source": {"type": "base64", "media_type": "image/jpeg", "data": encoded}},
                     {"type": "text", "text": prompt}]}]}
-        reply = httpx.post(f"{base_url()}/messages", json=body, timeout=timeout or 120,
-                           headers={"x-api-key": key(), "anthropic-version": "2023-06-01"})
+        reply = _post(f"{base_url()}/messages", body,
+                      {"x-api-key": key(), "anthropic-version": "2023-06-01"},
+                      _deadline(timeout, 120))
         if reply.status_code != 200:
             _fail(reply, model)
         data = reply.json()
@@ -790,8 +840,8 @@ def see(prompt: str, image: bytes, timeout: float | None = None) -> tuple[str, i
                 {"type": "text", "text": prompt},
                 {"type": "image_url",
                  "image_url": {"url": "data:image/jpeg;base64," + encoded}}]}]}
-    reply = httpx.post(f"{base_url()}/chat/completions", json=body,
-                       headers=headers, timeout=timeout or 120)
+    reply = _post(f"{base_url()}/chat/completions", body, headers,
+                  _deadline(timeout, 120))
     if reply.status_code != 200:
         _fail(reply, model)
     data = _openai_body(reply)
@@ -830,7 +880,8 @@ def _gemini(model, prompt, schema, timeout=None, temperature=0.4,
             else {"thinkingLevel": str(thinking)})
     body = {"contents": [{"role": "user", "parts": media + [{"text": prompt}]}],
             "generationConfig": generation}
-    reply = httpx.post(url, json=body, headers=headers, timeout=timeout or 120)
+    deadline = _deadline(timeout, 120)
+    reply = _post(url, body, headers, deadline)
     used_plain = False
     if (reply.status_code in (400, 422)
             and "api key" not in reply.text.lower()
@@ -839,7 +890,7 @@ def _gemini(model, prompt, schema, timeout=None, temperature=0.4,
         # ask again with the schema spelled out in the prompt instead.
         plain = {"contents": [{"role": "user",
                                "parts": media + [{"text": _wrapped(prompt, schema)}]}]}
-        reply = httpx.post(url, json=plain, headers=headers, timeout=timeout or 120)
+        reply = _post(url, plain, headers, deadline)
         used_plain = True
     if reply.status_code != 200:
         _fail(reply, model)
@@ -969,10 +1020,11 @@ def _openai(model, prompt, schema, timeout=None, temperature=0.4, images=None):
         if not _local_gate.acquire(timeout=max(budget - reserve, 0.01)):
             raise Busy("The AI on this machine was busy with other streams, so this check was skipped.")
         budget = max(budget - (time.monotonic() - began), reserve)
+    deadline = _deadline(budget, 180)
     try:
         for extra in extras:
-            reply = httpx.post(f"{base_url()}/chat/completions",
-                               json={**body, **extra}, headers=headers, timeout=budget)
+            reply = _post(f"{base_url()}/chat/completions",
+                          {**body, **extra}, headers, deadline)
             if reply.status_code not in (400, 422):
                 break
     finally:
@@ -1011,11 +1063,11 @@ def _anthropic(model, prompt, schema, timeout=None, temperature=0.4, images=None
     body = {"model": model, "max_tokens": 8192,
             "messages": [{"role": "user", "content": content}]}
     reply = None
+    deadline = _deadline(timeout, 180)
     # Some models refuse temperature; drop it on a refusal and ask again.
     for extra in ({"temperature": temperature}, {}):
-        reply = httpx.post(f"{base_url()}/messages", json={**body, **extra},
-                           timeout=timeout or 180,
-                           headers={"x-api-key": key(), "anthropic-version": "2023-06-01"})
+        reply = _post(f"{base_url()}/messages", {**body, **extra},
+                      {"x-api-key": key(), "anthropic-version": "2023-06-01"}, deadline)
         if reply.status_code not in (400, 422):
             break
     if reply.status_code != 200:

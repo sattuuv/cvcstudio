@@ -29,7 +29,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 import sqlalchemy as sa
 
-from . import config, db
+from . import config, db, safe
 
 COOKIE = "clipvault-studio_session"
 # Deliberately stricter than the full email standard: no commas, semicolons,
@@ -587,9 +587,8 @@ def _photo_kind(head: bytes):
 
 
 def _google_photo_host(url: str) -> bool:
-    host = urlparse(url or "").hostname or ""
-    return (url or "").startswith("https://") and (
-        host == "googleusercontent.com" or host.endswith(".googleusercontent.com"))
+    # https on Google's image hosts, normal port, no userinfo.
+    return safe.url_is_public(url, hosts=("googleusercontent.com",), schemes=("https",))
 
 
 def save_photo(uid: str, url: str):
@@ -602,11 +601,27 @@ def save_photo(uid: str, url: str):
         if not _google_photo_host(url):
             return
         small = url.split("=s")[0] + "=s128-c" if "=s" in url else url + "=s128-c"
-        reply = httpx.get(small, timeout=10, follow_redirects=True)
-        if not _google_photo_host(str(getattr(reply, "url", small))):
-            return
-        data = reply.content[:_PHOTO_MAX + 1]
-        if reply.status_code != 200 or len(data) > _PHOTO_MAX or not _photo_kind(data):
+        # Redirects are followed by hand, each hop checked BEFORE it is
+        # requested: checking only the final address (the old way) meant
+        # a redirect to a private address was fetched first and refused
+        # afterwards. The body is streamed with a cap and a deadline,
+        # never read whole and sliced.
+        from urllib.parse import urljoin
+        deadline = time.monotonic() + 10
+        address, data = small, None
+        for _hop in range(4):
+            if not _google_photo_host(address):
+                return
+            with httpx.stream("GET", address,
+                              timeout=max(0.1, deadline - time.monotonic())) as reply:
+                if reply.status_code in (301, 302, 303, 307, 308):
+                    address = urljoin(address, reply.headers.get("location") or "")
+                    continue
+                if reply.status_code != 200:
+                    return
+                data = safe.read_capped(reply, _PHOTO_MAX, deadline)
+                break
+        if not data or not _photo_kind(data):
             return
         (config.user_dir(uid) / "photo.img").write_bytes(data)
         _photos.pop(uid, None)

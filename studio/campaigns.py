@@ -22,9 +22,10 @@ through this server's own picture address (discover.pic).
 import json
 import math
 import re
+import time
 from urllib.parse import parse_qs, urlparse
 
-from . import creators, discover, profiles
+from . import creators, discover, profiles, safe
 
 SOURCE = "Content Rewards"
 URL = "https://contentrewards.com/c/discover/clipping"
@@ -229,22 +230,47 @@ def parse_detail(page_html: str, cid: str) -> dict:
     }
 
 
-def _get_page(address: str) -> str:
+def _fetch_page(address: str):
+    """(status, text) for a Content Rewards page. Redirects are
+    followed by hand and must stay on contentrewards.com -- following
+    them blindly let that site (or anything impersonating a hop) bounce
+    this server onto its own network. Capped and deadline-bound: the
+    page is a few MB of HTML, not an unbounded stream."""
     import httpx
-    reply = httpx.get(address, headers={**profiles.UA, "Accept": "text/html"},
-                      timeout=25, follow_redirects=True)
-    reply.raise_for_status()
-    return reply.text
+    from urllib.parse import urljoin
+    deadline = time.monotonic() + 25
+    for _hop in range(5):
+        if not safe.url_is_public(address, hosts=("contentrewards.com",),
+                                  schemes=("https",)):
+            raise ValueError("campaign page redirected somewhere unexpected")
+        with httpx.stream("GET", address, headers={**profiles.UA, "Accept": "text/html"},
+                          timeout=max(0.1, deadline - time.monotonic())) as reply:
+            if reply.status_code in (301, 302, 303, 307, 308):
+                address = urljoin(address, reply.headers.get("location") or "")
+                continue
+            if reply.status_code >= 400:
+                # Keep the old contract: callers see an HTTP error, with
+                # 404 on a detail page meaning "no such campaign".
+                return reply.status_code, ""
+            return reply.status_code, safe.read_capped(
+                reply, 8_000_000, deadline).decode("utf-8", "replace")
+    raise ValueError("too many redirects")
+
+
+def _get_page(address: str) -> str:
+    status, text = _fetch_page(address)
+    if status >= 400:
+        raise ValueError(f"campaign list answered HTTP {status}")
+    return text
 
 
 def _fetch_detail(cid: str) -> dict:
-    import httpx
-    reply = httpx.get(PAGE + cid, headers={**profiles.UA, "Accept": "text/html"},
-                      timeout=25, follow_redirects=True)
-    if reply.status_code == 404:
+    status, text = _fetch_page(PAGE + cid)
+    if status == 404:
         return {}
-    reply.raise_for_status()
-    return parse_detail(reply.text, cid)
+    if status >= 400:
+        raise ValueError(f"campaign page answered HTTP {status}")
+    return parse_detail(text, cid)
 
 
 def detail(cid: str) -> dict:

@@ -691,13 +691,23 @@ def ask_ai(prompt, schema=None, purpose="AI call", timeout=None, audio=None, tem
         names = ai.models()
     thinking = ai.fix_thinking() if cheap else ""
     last_error = None
+    # A caller-passed timeout (live checks pass a short one) is the TOTAL
+    # budget for the whole ask -- every model, every retry, every wait --
+    # not a fresh allowance per attempt. Without one, the old per-attempt
+    # behaviour stands (a clip job may legitimately wait out a rate limit).
+    deadline = time.monotonic() + timeout if timeout else None
     for model in names:
         for attempt in range(TRIES):
+            budget = timeout
+            if deadline is not None:
+                budget = deadline - time.monotonic()
+                if budget <= 0:
+                    break
             try:
                 if audio:
-                    out, sent, wrote = ai.hear(model, prompt, audio, schema or SCHEMA, timeout, temperature)
+                    out, sent, wrote = ai.hear(model, prompt, audio, schema or SCHEMA, budget, temperature)
                 else:
-                    out, sent, wrote = ai.call(model, prompt, schema or SCHEMA, timeout, temperature,
+                    out, sent, wrote = ai.call(model, prompt, schema or SCHEMA, budget, temperature,
                                                images=images, thinking=thinking)
             except ai.Busy:
                 raise            # the AI on this machine is full: the next model waits for the same slots
@@ -711,6 +721,10 @@ def ask_ai(prompt, schema=None, purpose="AI call", timeout=None, audio=None, tem
                 wait = retry_wait(e, attempt, timeout)
                 if wait is None or ("HTTP 5" in str(e) and model != names[-1]):
                     break        # a busy model is not waited on when another can answer straight away
+                if deadline is not None:
+                    wait = min(wait, max(0.0, deadline - time.monotonic()))
+                    if wait <= 0:
+                        break
                 time.sleep(wait)
                 continue
             usage.record(sent, wrote, purpose)
@@ -1318,9 +1332,11 @@ def word_times(audio: tuple, lang: str = "") -> list:
     if not ai.timing_model():
         raise RuntimeError("No word-timing model is set up.")
     last_error = None
+    deadline = time.monotonic() + 180   # one budget across retries, not 3 x 180s
     for attempt in range(TRIES):
         try:
-            got = ai.word_times(audio, lang)
+            got = ai.word_times(audio, lang,
+                                timeout=max(1.0, deadline - time.monotonic()))
         except Exception as e:  # noqa: BLE001
             last_error = e
             text = str(e)

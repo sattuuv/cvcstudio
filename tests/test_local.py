@@ -230,6 +230,19 @@ class StubReply:
     def json(self):
         return self._payload
 
+    # ai._post streams answers against one total deadline; the stub
+    # answers whole, in one piece.
+    headers = {}
+
+    def iter_bytes(self, chunk_size=None):
+        yield self.text.encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
 
 requested = []
 
@@ -258,6 +271,7 @@ def stub_post(url, json=None, headers=None, timeout=None):  # noqa: A002
 
 
 ai.httpx.get, ai.httpx.post = stub_get, stub_post
+ai.httpx.stream = lambda method, url, **k: ai.httpx.post(url, **k)
 
 
 def post_own(path, body=None):

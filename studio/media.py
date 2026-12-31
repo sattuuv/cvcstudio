@@ -39,7 +39,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import config
+from . import config, safe
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -170,6 +170,10 @@ def site_allowed(url: str) -> bool:
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in ("http", "https"):
         return False
+    # The allowed host on another port, or with userinfo dressing it
+    # up, is not the allowed site.
+    if not safe.url_is_public(url, hosts=config.ALLOWED_SITES):
+        return False
     return any(host == site or host.endswith("." + site) for site in config.ALLOWED_SITES)
 
 
@@ -231,8 +235,12 @@ def _fetch(url, limit, timeout):
     """Read at most ``limit`` bytes of a web address. Returns
     (bytes, content type). Raises on any failure; callers decide whether a
     missing picture is worth mentioning (usually it is not)."""
+    # Thumbnail/storyboard addresses come from the site being clipped,
+    # so they are untrusted: https only, a public host, normal port,
+    # and every redirect hop re-checked (safe.open_public). A picture
+    # that fails this is simply missing, as callers already handle.
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as answer:
+    with safe.open_public(request, timeout=timeout, schemes=("https",)) as answer:
         ctype = (answer.headers.get("Content-Type") or "").split(";")[0].strip()
         return answer.read(limit), ctype
 
@@ -552,7 +560,10 @@ def _http_only(address: str, base: str) -> str:
     The playlist comes from outside this machine, and ffmpeg opens a file:
     or data: address named in one as readily as a web address."""
     full = urllib.parse.urljoin(base, address)
-    return full if urllib.parse.urlsplit(full).scheme.lower() in ("http", "https") else ""
+    # http/https on a normal port, no userinfo, and never a literal
+    # private/loopback address or a local name (resolve=False: a
+    # lookup per piece is not practical; see safe.py's residual note).
+    return full if safe.url_is_public(full, resolve=False) else ""
 
 
 def _read_playlist(text: str):
@@ -590,13 +601,15 @@ def _small_playlist(m3u8: str, start: float, end: float, where: Path, pad: float
     Returns (file, where it really starts), or (None, 0) when the playlist
     is not one this shortcut understands. A little padding is kept either
     side so the cut and the sound-matching have room to work."""
-    if urllib.parse.urlsplit(m3u8).scheme.lower() not in ("http", "https"):
+    if not safe.url_is_public(m3u8):
         return None, 0.0             # not something ffmpeg is sent to
     try:
         asked = urllib.request.Request(m3u8, headers=headers or {})
         # A playlist is a small text file; anything past a few MB is
         # not one, and reading it whole would fill memory instead.
-        raw = urllib.request.urlopen(asked, timeout=30).read(4_000_001)
+        # Redirect hops are re-checked the same way as the first hop.
+        with safe.open_public(asked, timeout=30) as answer:
+            raw = answer.read(4_000_001)
         if len(raw) > 4_000_000:
             return None, 0.0
         text = raw.decode("utf-8", "replace")

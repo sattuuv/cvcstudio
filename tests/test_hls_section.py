@@ -83,19 +83,26 @@ class StubAnswer:
     def __init__(self, text):
         self._bytes = text.encode("utf-8")
 
-    def read(self):
-        return self._bytes
+    def read(self, amount=-1):
+        return self._bytes if amount is None or amount < 0 else self._bytes[:amount]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
 
 
 requests_seen = []
-saved_urlopen = media.urllib.request.urlopen
+saved_urlopen = media.safe.open_public
 
-def stub_urlopen(request, timeout=None):
+def stub_urlopen(request, timeout=None, **_kw):
     requests_seen.append((getattr(request, "full_url", str(request)), dict(request.header_items())))
     return StubAnswer(PLAYLIST_TEXT)
 
 
-media.urllib.request.urlopen = stub_urlopen
+# Playlists are fetched through the SSRF guard now; stub that seam.
+media.safe.open_public = stub_urlopen
 try:
     small_path = Path(tempfile.mkdtemp(prefix="pc-hls-small-")) / "_pieces_clip01.m3u8"
     small_playlist, window_start = media._small_playlist(MANIFEST_URL, 131.0, 151.0, small_path,
@@ -123,24 +130,24 @@ try:
     tail_text = Path(tail_playlist).read_text(encoding="utf-8") if tail_playlist else ""
     verify("a clip at the end stops at the end", tail_playlist is not None and
         "30.mp4" not in tail_text, tail_text[-300:])
-    media.urllib.request.urlopen = lambda request, timeout=None: StubAnswer(
+    media.safe.open_public = lambda request, timeout=None, **_kw: StubAnswer(
         '#EXTM3U\n#EXTINF:10.000,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n')
     # Playlist contents come from outside, so segment addresses that are
     # not plain web addresses must be refused before ffmpeg sees them.
     verify("a piece pointing at a local file is refused", media._small_playlist(MANIFEST_URL, 0.0,
         5.0, small_path) == (None, 0.0))
-    media.urllib.request.urlopen = lambda request, timeout=None: StubAnswer(
+    media.safe.open_public = lambda request, timeout=None, **_kw: StubAnswer(
         '#EXTM3U\n#EXT-X-MAP:URI="file:///etc/passwd"\n#EXTINF:10.000,\n0.mp4\n#EXT-X-ENDLIST\n')
     verify("an init piece pointing at a local file is refused", media._small_playlist(MANIFEST_URL,
         0.0, 5.0, small_path) == (None, 0.0))
-    media.urllib.request.urlopen = lambda request, timeout=None: StubAnswer(
+    media.safe.open_public = lambda request, timeout=None, **_kw: StubAnswer(
         '#EXTM3U\n#EXTINF:10.000,\ndata:text/plain,hello\n#EXT-X-ENDLIST\n')
     verify("a piece that is not a web address is refused", media._small_playlist(MANIFEST_URL, 0.0,
         5.0, small_path) == (None, 0.0))
     verify("a playlist that is not a web address is refused",
         media._small_playlist("file:///tmp/x.m3u8", 0.0, 5.0, small_path) == (None, 0.0))
 finally:
-    media.urllib.request.urlopen = saved_urlopen
+    media.safe.open_public = saved_urlopen
 saved_hls_lookup, saved_part_fetch = (media._hls_playlist, media._fetch_hls_part)
 ydl_calls = []
 
