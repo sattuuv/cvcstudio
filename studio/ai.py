@@ -44,23 +44,25 @@ import httpx
 from . import config
 
 # name -> (label shown on the pages, address, how it is spoken to,
-#          where to get a key, an example model id)
+#          where to get a key, an example model id -- usually blank:
+#          model ids are detected live from the service, never hardcoded,
+#          because a written-down id is a retired id waiting to happen)
 # Adding a provider that speaks the OpenAI chat format is one row here.
 PROVIDERS = {
-    "gemini": ("Gemini", "https://generativelanguage.googleapis.com/v1beta/models", "gemini", "https://aistudio.google.com/apikey", "gemini-2.5-flash"),
-    "openai": ("OpenAI", "https://api.openai.com/v1", "openai", "https://platform.openai.com/api-keys", "gpt-4o-mini"),
-    "xai": ("Grok", "https://api.x.ai/v1", "openai", "https://console.x.ai", "grok-4"),
-    "groq": ("Groq", "https://api.groq.com/openai/v1", "openai", "https://console.groq.com/keys", "llama-3.3-70b-versatile"),
-    "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1", "openai", "https://openrouter.ai/keys", "google/gemini-2.5-flash"),
+    "gemini": ("Gemini", "https://generativelanguage.googleapis.com/v1beta/models", "gemini", "https://aistudio.google.com/apikey", ""),
+    "openai": ("OpenAI", "https://api.openai.com/v1", "openai", "https://platform.openai.com/api-keys", ""),
+    "xai": ("Grok", "https://api.x.ai/v1", "openai", "https://console.x.ai", ""),
+    "groq": ("Groq", "https://api.groq.com/openai/v1", "openai", "https://console.groq.com/keys", ""),
+    "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1", "openai", "https://openrouter.ai/keys", ""),
     "anthropic": ("Claude", "https://api.anthropic.com/v1", "anthropic", "https://console.anthropic.com", ""),
-    "deepseek": ("DeepSeek", "https://api.deepseek.com/v1", "openai", "https://platform.deepseek.com/api_keys", "deepseek-chat"),
-    "mistral": ("Mistral", "https://api.mistral.ai/v1", "openai", "https://console.mistral.ai/api-keys", "mistral-small-latest"),
+    "deepseek": ("DeepSeek", "https://api.deepseek.com/v1", "openai", "https://platform.deepseek.com/api_keys", ""),
+    "mistral": ("Mistral", "https://api.mistral.ai/v1", "openai", "https://console.mistral.ai/api-keys", ""),
     "together": ("Together AI", "https://api.together.xyz/v1", "openai", "https://api.together.ai/settings/api-keys", ""),
     "fireworks": ("Fireworks AI", "https://api.fireworks.ai/inference/v1", "openai", "https://fireworks.ai/account/api-keys", ""),
     "cerebras": ("Cerebras", "https://api.cerebras.ai/v1", "openai", "https://cloud.cerebras.ai", ""),
     "nvidia": ("NVIDIA", "https://integrate.api.nvidia.com/v1", "openai", "https://build.nvidia.com", ""),
     "moonshot": ("Moonshot (Kimi)", "https://api.moonshot.ai/v1", "openai", "https://platform.moonshot.ai/console/api-keys", ""),
-    "qwen": ("Qwen (Alibaba)", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "openai", "https://bailian.console.alibabacloud.com", "qwen-plus"),
+    "qwen": ("Qwen (Alibaba)", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "openai", "https://bailian.console.alibabacloud.com", ""),
     "lmstudio": ("LM Studio (on this machine)", "http://127.0.0.1:1234/v1", "openai", "https://lmstudio.ai", ""),
     "ollama": ("Ollama (on this machine)", "http://127.0.0.1:11434/v1", "openai", "https://ollama.com", "llama3.1"),
     "custom": ("Custom (OpenAI-compatible)", "", "openai", "", ""),
@@ -216,13 +218,31 @@ def remove_key() -> dict:
         _write_saved({"provider": settings["provider"], "models": settings["models"],
                       "base_url": settings["base_url"], "key": ""})
         _checked.clear()
+        _listed.clear()
     clear_problem()
     return public()
 
 
 # ------------------------------------------------------------------ discovering models
+_listed: dict = {}           # (provider, address, hashed key) -> (when, model ids)
+LIST_FOR = 3600              # a live list is reused for an hour, then asked again
+
+
 def list_models(provider_id=None, address=None, with_key=None) -> list:
-    """Model ids a service offers, so the settings page can offer a list."""
+    """Model ids a service offers right now, so the settings page can offer
+    a list. Detected live from the service (its /models address) with the
+    key in use -- no model id is hardcoded here, so a provider retiring a
+    model cannot strand anyone on a dead default."""
+    return list_models_detailed(provider_id, address, with_key)["models"]
+
+
+def list_models_detailed(provider_id=None, address=None, with_key=None) -> dict:
+    """As list_models, plus where the list came from: "live" (just asked),
+    "cache" (asked within the hour) or "stale" (the service could not be
+    reached, so the last list it gave is offered instead of an error).
+    With no earlier list a failure still raises, and the page then lets the
+    model be typed -- saved settings are never touched either way."""
+    import time
     settings = current()
     chosen = _canonical(provider_id or settings["provider"])
     if chosen not in PROVIDERS:
@@ -233,6 +253,23 @@ def list_models(provider_id=None, address=None, with_key=None) -> list:
             or PROVIDERS[chosen][1])
     if not base:
         raise ValueError("Enter the service's address first.")
+    # The key itself is never the cache key, only its fingerprint.
+    mark = (chosen, base, hashlib.sha256(secret.encode()).hexdigest())
+    cached = _listed.get(mark)
+    if cached and time.time() - cached[0] < LIST_FOR:
+        return {"models": list(cached[1]), "source": "cache"}
+    try:
+        found = _fetch_models(chosen, base, secret)
+    except Exception:
+        if cached:
+            return {"models": list(cached[1]), "source": "stale"}
+        raise
+    _listed[mark] = (time.time(), list(found))
+    return {"models": found, "source": "live"}
+
+
+def _fetch_models(chosen: str, base: str, secret: str) -> list:
+    """One live ask of a service's model list, text models only, best first."""
     how = PROVIDERS[chosen][2]
     if how == "gemini":
         reply = httpx.get(base, params={"pageSize": 200},
@@ -246,6 +283,7 @@ def list_models(provider_id=None, address=None, with_key=None) -> list:
     if reply.status_code != 200:
         raise AIError(f"HTTP {reply.status_code} {reply.text[:200].replace(secret or chr(0), '<key>')}")
     data = reply.json()
+    free = set()                 # ids the service itself prices at nothing
     if how == "gemini":
         found = []
         for row in data.get("models", []):
@@ -259,10 +297,25 @@ def list_models(provider_id=None, address=None, with_key=None) -> list:
                 found.append(model_id)
     else:
         rows = data if isinstance(data, list) else data.get("data", [])
-        found = [row.get("id", "") for row in rows if isinstance(row, dict)]
-    found = sorted({m for m in found if m and _writes_text(m)}, key=_rank)[:400]
+        found = []
+        for row in rows:
+            if not isinstance(row, dict) or row.get("active") is False:
+                continue         # some services list switched-off models too
+            model_id = str(row.get("id") or "")
+            if not model_id:
+                continue
+            found.append(model_id)
+            pricing = row.get("pricing") or {}
+            try:
+                if float(pricing.get("prompt") or 0) == 0 and float(pricing.get("completion") or 0) == 0 \
+                        and pricing:
+                    free.add(model_id)
+            except (TypeError, ValueError):
+                pass
+    # Free models first (where the service says so), then the usual order.
+    found = sorted({m for m in found if m and _writes_text(m)},
+                   key=lambda m: (m not in free, _rank(m)))[:400]
     return _usable(found, base, secret) if how == "gemini" and secret else found
-
 
 _checked: dict = {}          # (address, hashed key) -> (when, models that answered)
 CHECK_FOR = 3600

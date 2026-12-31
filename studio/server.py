@@ -2826,8 +2826,8 @@ def ai_models(request: Request, body: dict = Body(default={})):
     _admin(request)
     _throttle("aimodels:" + ctx.uid(), 30, 600)
     try:
-        return {"models": ai.list_models(body.get("provider"), body.get("base_url"),
-                                         body.get("key"))}
+        return ai.list_models_detailed(body.get("provider"), body.get("base_url"),
+                                       body.get("key"))
     except ValueError as e:
         _fail(400, str(e))
     except Exception as e:  # noqa: BLE001

@@ -336,6 +336,44 @@ verify("a phrase with no times is skipped, not a crash",
        brain._phrase_words([{"text": "hi there", "start": None, "end": None},
                             {"text": "real words", "start": 1.0, "end": 2.0}], 10.0)
        and brain._phrase_words([{"text": "hi", "start": None, "end": 1.0}], 10.0) == [])
+# Live model detection: cached, stale-tolerant, no hardcoded ids.
+ai._listed.clear()
+listing_calls = []
+def stub_listing(url, **k):
+    listing_calls.append(url)
+    return StubReply(200, {"data": [
+        {"id": "paid-big-model", "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+        {"id": "free-small-model", "pricing": {"prompt": "0", "completion": "0"}},
+        {"id": "switched-off-model", "active": False},
+        {"id": "whisper-large", "pricing": {"prompt": "0", "completion": "0"}}]})
+ai.httpx.get = stub_listing
+live = ai.list_models_detailed("openrouter", with_key="dummy-key-123456")
+verify("live detection lists text models, free first, switched-off and speech models left out",
+    live == {"models": ["free-small-model", "paid-big-model"], "source": "live"}, str(live))
+again = ai.list_models_detailed("openrouter", with_key="dummy-key-123456")
+verify("a second ask within the hour is served from cache, not the service",
+    again["source"] == "cache" and len(listing_calls) == 1, str((again, listing_calls)))
+def dead_listing(url, **k):
+    raise ai.httpx.ConnectError("no route")
+ai.httpx.get = dead_listing
+for mark in list(ai._listed):
+    when, ids = ai._listed[mark]
+    ai._listed[mark] = (when - ai.LIST_FOR - 1, ids)   # age it past the hour
+stale = ai.list_models_detailed("openrouter", with_key="dummy-key-123456")
+verify("an unreachable service falls back to the last live list, marked stale",
+    stale == {"models": ["free-small-model", "paid-big-model"], "source": "stale"}, str(stale))
+try:
+    ai.list_models_detailed("groq", with_key="dummy-key-123456")
+    no_list_raised = False
+except Exception:
+    no_list_raised = True
+verify("with no earlier list a failure still raises, so the page offers typing",
+    no_list_raised)
+verify("no provider carries a hardcoded example model id any more",
+    all(not row[4] for name, row in ai.PROVIDERS.items() if name != "ollama"))
+ai.httpx.get = saved_get
+ai._listed.clear()
+
 print("ALL PASSED" if not problems else f'{len(problems)} failed')
 import shutil
 db.engine.dispose()
