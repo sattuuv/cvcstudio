@@ -18,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import profiles
+from . import profiles, safe
 
 GQL = "https://gql.twitch.tv/gql"
 TOP_FOR = 120          # seconds the "live right now" list is reused
@@ -198,7 +198,8 @@ def pic(url: str, w: int = 160) -> str:
     if url.startswith("yt:"):
         return f"/api/discover/img?u={quote(url, safe='')}&w={w}"
     parsed = urlparse(url)
-    if parsed.scheme == "https" and parsed.hostname in IMG_HOSTS:
+    if parsed.hostname in IMG_HOSTS and \
+            safe.url_is_public(url, hosts=IMG_HOSTS, schemes=("https",)):
         return f"/api/discover/img?u={quote(url, safe='')}&w={w}"
     return ""
 
@@ -238,7 +239,8 @@ def image(url: str, w: int = 160):
         source = (_raw.get(url) or (0, None))[1]
     else:
         parsed = urlparse(url)
-        if parsed.scheme != "https" or (parsed.hostname or "") not in IMG_HOSTS:
+        if (parsed.hostname or "") not in IMG_HOSTS or \
+                not safe.url_is_public(url, hosts=IMG_HOSTS, schemes=("https",)):
             return None
         ctype, data = profiles._get(url, "image/*", MAX_SOURCE + 1)
         # Twitch labels some pictures "binary/octet-stream"; Pillow, not the

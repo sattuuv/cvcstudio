@@ -28,7 +28,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
-from . import creators, ctx
+from . import creators, ctx, safe
 
 UA = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -66,10 +66,22 @@ _OFFLINE = {"live": False, "viewers": None, "title": "", "started": None, "embed
 # Small shared helpers
 # --------------------------------------------------------------------------
 
+# Every host this module (and discover, through it) may fetch from: the
+# platforms, their image CDNs, and the campaign-picture hosts. Redirects
+# must stay inside the same list (safe.open_public re-checks each hop),
+# so a channel page or picture cannot bounce the server onto its own
+# network. Suffix match only: youtube.evil.example never qualifies.
+FETCH_HOSTS = ("youtube.com", "youtu.be", "twitch.tv", "kick.com",
+               "googleusercontent.com", "ggpht.com", "jtvnw.net",
+               "live-video.net", "crusercontent.com", "i.ytimg.com",
+               "clipvaultclippings.com")
+
+
 def _get(url: str, accept: str = "text/html", limit: int = 3_000_000):
-    """Fetch ``url`` and return ``(content type, first ``limit`` bytes)``."""
+    """Fetch ``url`` and return ``(content type, first ``limit`` bytes)``.
+    Only FETCH_HOSTS, on their normal ports, redirects included."""
     request = urllib.request.Request(url, headers={**UA, "Accept": accept})
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with safe.open_public(request, timeout=10, hosts=FETCH_HOSTS) as response:
         return response.headers.get("Content-Type") or "", response.read(limit)
 
 
@@ -92,7 +104,8 @@ def _meta(html: str, prop: str) -> str:
 def _picture(url: str):
     """The picture as ``(bytes, type)``, from a platform image host only."""
     parsed = urlparse(url or "")
-    if parsed.scheme != "https" or (parsed.hostname or "") not in PIC_HOSTS:
+    if (parsed.hostname or "") not in PIC_HOSTS or \
+            not safe.url_is_public(url, hosts=PIC_HOSTS, schemes=("https",)):
         return None
     content_type, data = _get(url, "image/*", MAX_PIC + 1)
     content_type = content_type.split(";")[0].strip()
@@ -114,11 +127,11 @@ def _short(n: int) -> str:
 def platform_of(url: str) -> str:
     """``"YouTube"``, ``"Twitch"``, ``"Kick"``, or "" for anything else."""
     host = (urlparse(url if "://" in url else "https://" + url).hostname or "").lower()
-    if "youtube" in host or host == "youtu.be":
+    if safe.host_matches(host, ("youtube.com", "youtu.be")):
         return "YouTube"
-    if "twitch" in host:
+    if safe.host_matches(host, ("twitch.tv",)):
         return "Twitch"
-    if "kick" in host:
+    if safe.host_matches(host, ("kick.com",)):
         return "Kick"
     return ""
 

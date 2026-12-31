@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import config, ctx, templates
+from . import config, ctx, safe, templates
 
 _lock = threading.RLock()
 _mem: dict = {}        # uid -> {creator id: creator}
@@ -153,11 +153,11 @@ def _parse(url):
 
 def platform_key(url: str) -> str:
     _raw, host, _parts = _parse(url)
-    if "youtube" in host or host == "youtu.be":
+    if safe.host_matches(host, ("youtube.com", "youtu.be")):
         return "youtube"
-    if "twitch" in host:
+    if safe.host_matches(host, ("twitch.tv",)):
         return "twitch"
-    if "kick" in host:
+    if safe.host_matches(host, ("kick.com",)):
         return "kick"
     return ""
 

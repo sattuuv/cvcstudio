@@ -145,17 +145,26 @@ def _save(lang: str, dest, url: str = "") -> str:
     SHA-256. The connection timeout (WAIT) is per read, so a slow but
     living download survives and a silent one does not."""
     progress, digest = state[lang], hashlib.sha256()
+    # The address is operator-configured (a mirror may be set), so it is
+    # trusted as a destination -- but not as a size: a wrong or hostile
+    # answer must not fill the disk. Cap at twice the model's stated
+    # size (plus slack for the small word-list file).
+    cap = int(MODELS[lang][3]) * 2 * 1024 * 1024 + 16 * 1024 * 1024
     with urllib.request.urlopen(url or MODELS[lang][2], timeout=WAIT, context=_ssl_context()) as reply, \
             open(dest, "wb") as out:
         try:
             total = int(reply.headers.get("Content-Length") or 0)
         except (TypeError, ValueError):
             total = 0
+        if total > cap:
+            raise RuntimeError("the download is far larger than the speech model should be")
         got = 0
         while chunk := reply.read(1 << 20):
+            got += len(chunk)
+            if got > cap:
+                raise RuntimeError("the download is far larger than the speech model should be")
             out.write(chunk)
             digest.update(chunk)
-            got += len(chunk)
             if total > 0:
                 progress["percent"] = min(99, got * 100 // total)
     return digest.hexdigest()

@@ -6,9 +6,15 @@ on screen. What leaves here says what happened in plain words and, where
 there is one, what to do next; the error number stays in, because that is
 the part a bug report needs.
 """
+import ipaddress
 import re
+import socket
+import time
+import urllib.parse
+import urllib.request
 
-__all__ = ["NO_FORMATS", "DOWNLOAD", "download_reason", "friendly"]
+__all__ = ["NO_FORMATS", "DOWNLOAD", "download_reason", "friendly",
+           "host_matches", "url_is_public", "open_public", "read_capped"]
 
 # A path on the server's disk: never the user's business, and it can carry
 # other people's folder names with it. Folder names may hold spaces
@@ -112,3 +118,150 @@ def friendly(e, limit=600) -> str:
     if not cleaned:
         return _NOTHING
     return _PATH.sub("[file]", _tail(cleaned, limit))
+
+
+# --------------------------------------------------------------------------
+# Fetching addresses other people chose (SSRF guard)
+#
+# A link a user pastes, a thumbnail address a site hands back, and a
+# redirect either of them answers with must never make this server ask
+# its own network: loopback, the LAN, or a cloud metadata address. The
+# rules below are checked for the first address AND for every redirect
+# hop before that hop is requested:
+#
+# * http/https only, no userinfo, no non-default port (an allowed host
+#   on port 2379 is not the allowed service);
+# * when ``hosts`` is given, the host must be one of those domains or a
+#   subdomain of one -- exact suffix match, never a substring, so
+#   youtube.evil.example and notyoutube.example both fail;
+# * otherwise the host must resolve, and every address it resolves to
+#   must be a public one. Literal private/loopback/link-local/reserved
+#   addresses (including IPv4-mapped IPv6) fail without a lookup, and
+#   so do localhost/*.local/*.internal names.
+#
+# Known limit: the check resolves the name and the connection resolves
+# it again, so a hostile DNS answer that changes between the two (DNS
+# rebinding) is narrowed -- answers are cached briefly, below -- but
+# not eliminated. Where the destination is known, prefer ``hosts``:
+# an allowlisted domain's own DNS is not attacker-controlled.
+# --------------------------------------------------------------------------
+
+_DNS_CACHE: dict = {}   # host -> (when, public?) -- short-lived, see above
+_DNS_KEEP = 60
+
+
+def host_matches(host: str, hosts) -> bool:
+    """True when ``host`` is one of ``hosts`` or a subdomain of one."""
+    host = (host or "").lower().rstrip(".")
+    return bool(host) and any(host == h or host.endswith("." + h)
+                              for h in (str(x).lower().lstrip(".") for x in hosts or ()))
+
+
+def _ip_is_public(text: str):
+    """True/False for an IP literal, None when ``text`` is not one."""
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global
+
+
+def _host_is_public(host: str, resolve: bool = True) -> bool:
+    host = (host or "").lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return False
+    literal = _ip_is_public(host)
+    if literal is not None:
+        return literal
+    # Odd spellings of an address (2130706433, 0x7f000001, 0177.0.0.1)
+    # are not IP literals to ipaddress, but resolvers accept them.
+    if re.fullmatch(r"[0-9a-fx.]+", host) and any(c.isdigit() for c in host):
+        return False
+    if not resolve:
+        # Shape only (for addresses handed to ffmpeg piece by piece,
+        # where a lookup per piece is not practical): literal and
+        # local names are refused; a public name that rebinds to a
+        # private address is the documented residual above.
+        return True
+    now = time.time()
+    cached = _DNS_CACHE.get(host)
+    if cached and now - cached[0] < _DNS_KEEP:
+        return cached[1]
+    try:
+        answers = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return False
+    public = bool(answers) and all(_ip_is_public(str(a[4][0])) for a in answers)
+    if len(_DNS_CACHE) > 512:
+        _DNS_CACHE.clear()
+    _DNS_CACHE[host] = (now, public)
+    return public
+
+
+def url_is_public(url: str, hosts=None, schemes=("http", "https"), resolve: bool = True) -> bool:
+    """May this server fetch ``url``? See the rules above. With
+    ``hosts`` the allowlist decides and DNS is not consulted (the
+    domain is trusted); without it the host must resolve publicly."""
+    try:
+        parsed = urllib.parse.urlsplit((url or "").strip())
+        port = parsed.port
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    if scheme not in schemes or parsed.username or parsed.password:
+        return False
+    if port is not None and port != (443 if scheme == "https" else 80):
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if hosts is not None:
+        return host_matches(host, hosts)
+    return _host_is_public(host, resolve)
+
+
+class _GuardedRedirects(urllib.request.HTTPRedirectHandler):
+    """Redirects are re-checked before they are followed, so an allowed
+    address cannot bounce the server onto its own network."""
+
+    def __init__(self, hosts, schemes):
+        self._hosts, self._schemes = hosts, schemes
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not url_is_public(newurl, self._hosts, self._schemes):
+            raise ValueError("That link redirects somewhere this server will not fetch.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_public(url, timeout, hosts=None, schemes=("http", "https"), headers=None):
+    """``urllib.request.urlopen`` for addresses other people chose:
+    the first address and every redirect hop pass url_is_public first.
+    Raises ValueError when an address is refused."""
+    address = url.full_url if isinstance(url, urllib.request.Request) else str(url)
+    if not url_is_public(address, hosts, schemes):
+        raise ValueError("That link points somewhere this server will not fetch.")
+    request = url if isinstance(url, urllib.request.Request) else \
+        urllib.request.Request(address, headers=headers or {})
+    opener = urllib.request.build_opener(_GuardedRedirects(hosts, schemes))
+    return opener.open(request, timeout=timeout)
+
+
+def read_capped(response, limit: int, deadline: float | None = None) -> bytes:
+    """At most ``limit`` bytes from a response, read in pieces so a
+    slow drip cannot hold the caller past ``deadline`` (monotonic).
+    Raises ValueError when the answer is bigger than ``limit``."""
+    pieces, got = [], 0
+    stream = response.iter_bytes(65536) if hasattr(response, "iter_bytes") else None
+    while True:
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("That download took too long and was stopped.")
+        chunk = next(stream, b"") if stream is not None else \
+            response.read(min(65536, limit + 1 - got))
+        if not chunk:
+            return b"".join(pieces)
+        pieces.append(chunk)
+        got += len(chunk)
+        if got > limit:
+            raise ValueError("That download is unexpectedly large.")

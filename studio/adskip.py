@@ -31,6 +31,8 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import safe
+
 PORT = int(os.environ.get("CLIPVAULT_STUDIO_ADSKIP_PORT") or 8791)
 HOSTS = (".ttvnw.net", ".live-video.net", ".twitch.tv")
 KEEP = 24                     # pieces kept per stream (Twitch lists about 6 at a time)
@@ -47,8 +49,12 @@ skipped = collections.Counter()      # upstream address -> seconds of ads left o
 def is_twitch(u: str) -> bool:
     """True only for an https playlist on one of Twitch's video hosts --
     the relay must never become a general-purpose proxy."""
-    host = (urllib.parse.urlsplit(u).hostname or "").lower()
-    return u.startswith("https://") and ".m3u8" in u and any(host.endswith(h) for h in HOSTS)
+    parsed = urllib.parse.urlsplit(u)
+    host = (parsed.hostname or "").lower()
+    return (parsed.scheme == "https" and ".m3u8" in parsed.path
+            and any(host.endswith(h) for h in HOSTS)
+            and safe.url_is_public(u, hosts=[h.lstrip(".") for h in HOSTS],
+                                   schemes=("https",)))
 
 
 def url(u: str) -> str:
@@ -98,6 +104,14 @@ def _ad_range(attrs: dict):
     return start, end
 
 
+def _piece_ok(address: str) -> bool:
+    """A playlist piece ffmpeg may open: https on a Twitch video host,
+    normal port, no userinfo. Anything else in a playlist -- file:,
+    loopback, another site -- is dropped, never handed on."""
+    return safe.url_is_public(address, hosts=[h.lstrip(".") for h in HOSTS],
+                              schemes=("https",))
+
+
 def _map_line(line: str, base: str) -> str:
     """An #EXT-X-MAP setup piece, made absolute. BYTERANGE is kept: it
     says which slice of the file is the setup piece, and dropping it
@@ -105,7 +119,10 @@ def _map_line(line: str, base: str) -> str:
     attrs = _attrs(line)
     if not attrs.get("URI"):
         return ""
-    out = f'#EXT-X-MAP:URI="{urllib.parse.urljoin(base, attrs["URI"])}"'
+    address = urllib.parse.urljoin(base, attrs["URI"])
+    if not _piece_ok(address):
+        return ""
+    out = f'#EXT-X-MAP:URI="{address}"'
     if attrs.get("BYTERANGE"):
         out += f',BYTERANGE="{attrs["BYTERANGE"]}"'
     return out
@@ -185,6 +202,8 @@ def relay(upstream: str, text: str) -> str:
         })
         stream["t"] = now
         for seg in segments:
+            if not _piece_ok(seg["uri"]):
+                continue            # never hand ffmpeg a non-Twitch piece
             if seg["uri"] in stream["seen"]:
                 continue
             stream["seen"][seg["uri"]] = True
@@ -220,10 +239,25 @@ def relay(upstream: str, text: str) -> str:
 
 
 def _fetch(u: str) -> str:
+    """One upstream playlist. Redirects are followed by hand and each
+    hop must still be a Twitch playlist address -- following them
+    blindly would let an allowed host bounce this relay (which listens
+    on loopback for ffmpeg) onto the local network. The answer is
+    capped and deadline-bound: a playlist is small text."""
     import httpx
-    reply = httpx.get(u, timeout=10, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True)
-    reply.raise_for_status()
-    return reply.text
+    deadline = time.monotonic() + 10
+    address = u
+    for _hop in range(4):
+        if not is_twitch(address):
+            raise ValueError("upstream is not a Twitch playlist")
+        with httpx.stream("GET", address, timeout=max(0.1, deadline - time.monotonic()),
+                          headers={"User-Agent": "Mozilla/5.0"}) as reply:
+            if reply.status_code in (301, 302, 303, 307, 308):
+                address = urllib.parse.urljoin(address, reply.headers.get("location") or "")
+                continue
+            reply.raise_for_status()
+            return safe.read_capped(reply, 1_000_000, deadline).decode("utf-8", "replace")
+    raise ValueError("too many redirects")
 
 
 class _Handler(BaseHTTPRequestHandler):

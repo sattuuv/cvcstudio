@@ -36,6 +36,19 @@ class StubReply:
     def json(self):
         return self._data
 
+    # ai._post streams answers against one total deadline; the stub
+    # answers whole, in one piece.
+    headers = {}
+
+    def iter_bytes(self, chunk_size=None):
+        yield self.text.encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
 
 CLIP_ANSWER = {"start": 1, "end": 20, "score": 80, "hook": "WOW", "title": "t", "description": "d",
     "hashtags": ["a"], "reason": "r"}
@@ -67,6 +80,8 @@ def json_text(x):
 
 
 ai.httpx.post = stub_post
+# Streamed answers (ai._post) delegate to whichever post stub is set.
+ai.httpx.stream = lambda method, url, **k: ai.httpx.post(url, **k)
 
 def select_provider(provider, base=""):
     config.AI_PROVIDER, config.AI_BASE_URL = (provider, base)

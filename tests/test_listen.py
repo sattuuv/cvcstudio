@@ -487,13 +487,26 @@ timing_posts = []
 
 class TimingReply:
     status_code = 200
+    headers = {}
+    text = ""
 
     def json(self):
         return timing_reply
 
+    def iter_bytes(self, chunk_size=None):
+        import json as _json
+        yield _json.dumps(timing_reply).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
 
 httpx.post = lambda url, json=None, headers=None, timeout=0: timing_posts.append((url,
     json)) or TimingReply()
+httpx.stream = lambda method, url, **k: httpx.post(url, **k)
 timing_noted = []
 brain.usage.record = lambda i, o, purpose: timing_noted.append((i, o, purpose))
 timed_words = brain.word_times((b'ogg', "audio/ogg"), "es")
