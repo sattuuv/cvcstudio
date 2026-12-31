@@ -6791,7 +6791,7 @@ function aiPickDraw() {
     chk.innerHTML = f.busy ? `<span class="spin" style="width:13px;height:13px;border-width:2px"></span>Checking your key with the service…`
       : f.err ? `${ic("warn")}<span>${esc(f.err)}</span>`
       : f.gone ? `${ic("warn")}<span>“${esc(f.gone)}” isn't available to this key any more. Choose a model and press Save &amp; test.</span>`
-      : f.list?.length ? `${ic("check")}<span>Key works — ${f.list.length} model${f.list.length === 1 ? "" : "s"} you can use. Pick one, then Save &amp; test.</span>` : "";
+      : f.list?.length ? `${ic("check")}<span>${f.stale ? "Couldn't reach the service just now, so this is the last list it gave" : "Key works"} — ${f.list.length} model${f.list.length === 1 ? "" : "s"} you can use. Pick one, then Save &amp; test.</span>` : "";
   }
   const typing = f.typing || (pv.id === "custom" && !f.list?.length) || (f.list && !f.list.length);
   box.innerHTML = typing
@@ -6811,7 +6811,7 @@ async function aiFind() {
   try {
     const r = await send("/api/ai/models", {provider: f.provider, base_url: base, key});
     if (n !== aiFindN) return;
-    f.list = r.models || []; f.gone = "";
+    f.list = r.models || []; f.gone = ""; f.stale = r.source === "stale";
     if (f.list.length && !f.typing) {
       if (f.main && !f.list.includes(f.main)) { f.gone = f.main; f.main = ""; }
       if (!f.main) f.main = f.list[0];
@@ -6819,7 +6819,7 @@ async function aiFind() {
     }
   } catch (e) {
     if (n !== aiFindN) return;
-    f.list = null;
+    f.list = null; f.stale = false; f.typing = true;   // no list: typing stays open, saved model untouched
     f.err = (e.message || "The service didn't answer.").replace(/^The service did not give its list of models\.\s*/, "")
       .replace(/Paste a working key on the AI page\./, "Check the key and paste it again.");
   } finally { if (n === aiFindN) { f.busy = false; aiPickDraw(); } }
